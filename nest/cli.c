@@ -332,9 +332,8 @@ cli_json_reply(cli *c, int code, const char *text)
   /* Also finish a partial table on interruption or reconfiguration. */
   while (j->depth > 1)
     cli_json_close(c);
-  cli_json_uint(c, "code", code);
-  if (*text)
-    cli_json_string(c, code >= 8000 ? "error" : "message", text);
+  cli_json_bool(c, "ok", code < 8000);
+  cli_json_string(c, "message", *text ? text : (code < 8000 ? "OK" : "Error"));
   if (j->used)
     json_flush(c, -CLI_JSON_FRAGMENT);
   cli_json_close(c);
