@@ -1419,6 +1419,20 @@ mpls_show_ranges_rng(struct mpls_show_ranges_cmd *cmd UNUSED, struct mpls_range 
   uint last = lmap_last_one_in_range(&r->domain->labels, r->lo, r->hi);
   if (last == r->hi) last = 0;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_object(c, NULL);
+    cli_json_string(c, "name", r->name);
+    cli_json_uint(c, "start", r->lo);
+    cli_json_uint(c, "length", r->hi - r->lo);
+    cli_json_uint(c, "end", r->hi);
+    cli_json_uint(c, "labels", r->label_count);
+    cli_json_uint(c, "last", last);
+    cli_json_close(c);
+    return;
+  }
+
   cli_msg(-1026, "%-11s %7u %7u %7u %7u %7u",
 	  r->name, r->lo, r->hi - r->lo, r->hi, r->label_count, last);
 }
@@ -1427,6 +1441,26 @@ void
 mpls_show_ranges_dom(struct mpls_show_ranges_cmd *cmd, struct mpls_domain_pub *mpub)
 {
   MPLS_DOMAIN_LOCK(mpub, m);
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_object(c, NULL);
+    cli_json_string(c, "name", m->name);
+    cli_json_array(c, "ranges");
+    if (cmd->range)
+      mpls_show_ranges_rng(cmd, MPLS_RANGE_PRIV(cmd->range->range));
+    else
+    {
+      struct mpls_range *r;
+      WALK_LIST(r, m->ranges)
+	if (!r->removed)
+	  mpls_show_ranges_rng(cmd, r);
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   cli_msg(-1026, "MPLS domain %s:", m->name);
   cli_msg(-1026, "%-11s %7s %7s %7s %7s %7s",
@@ -1446,6 +1480,9 @@ mpls_show_ranges_dom(struct mpls_show_ranges_cmd *cmd, struct mpls_domain_pub *m
 void
 mpls_show_ranges(struct mpls_show_ranges_cmd *cmd)
 {
+  if (this_cli->json)
+    cli_json_array(this_cli, "domains");
+
   if (cmd->domain)
     mpls_show_ranges_dom(cmd, cmd->domain->domain);
   else
@@ -1462,6 +1499,9 @@ mpls_show_ranges(struct mpls_show_ranges_cmd *cmd)
       mpls_show_ranges_dom(cmd, m);
     }
   }
+
+  if (this_cli->json)
+    cli_json_close(this_cli);
 
   cli_msg(0, "");
 }

@@ -962,6 +962,38 @@ rpki_show_proto_info(struct proto *P)
       break;
     };
 
+    if (this_cli->json)
+    {
+      cli *c = this_cli;
+      cli_json_object(c, "rpki");
+      cli_json_string(c, "cache_server", cf->hostname);
+      cli_json_uint(c, "cache_port", cf->port);
+      cli_json_string(c, "status", rpki_cache_state_to_str(cache->state));
+      cli_json_string(c, "transport", transport_name);
+      cli_json_uint(c, "protocol_version", cache->version);
+      if (!cache->request_session_id)
+	cli_json_uint(c, "session_id", cache->session_id);
+      if (cache->last_update)
+      {
+	cli_json_uint(c, "serial_number", cache->serial_num);
+	cli_json_uint(c, "last_update_age_us", current_time() - cache->last_update);
+      }
+      cli_json_uint(c, "refresh_interval_s", cache->refresh_interval);
+      cli_json_uint(c, "retry_interval_s", cache->retry_interval);
+      cli_json_uint(c, "expire_interval_s", cache->expire_interval);
+      cli_json_close(c);
+
+      cli_json_array(c, "channels");
+      if (p->roa4_channel)
+	channel_show_info(p->roa4_channel);
+      if (p->roa6_channel)
+	channel_show_info(p->roa6_channel);
+      if (p->aspa_channel)
+	channel_show_info(p->aspa_channel);
+      cli_json_close(c);
+      return;
+    }
+
     cli_msg(-1006, "  Cache server:     %s", cf->hostname);
 
     if (cf->port != default_port)

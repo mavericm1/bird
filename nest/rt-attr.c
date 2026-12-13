@@ -1353,43 +1353,49 @@ opaque_format(const struct adata *ad, byte *buf, uint size)
   return;
 }
 
-static inline void
-ea_show_int_set(struct cli *c, const char *name, const struct adata *ad, int way, byte *buf)
+/* Set formatters return the next item offset. Keep a single JSON string
+ * open across chunks instead of repeating keys or buffering the set. */
+static void
+ea_show_set(cli *c, const char *name, const eattr *e, byte *buf)
 {
+  const struct adata *ad = e->u.ptr;
   int nlen = strlen(name);
-  int i = int_set_format(ad, way, 0, buf, CLI_MSG_SIZE - nlen - 3);
-  cli_printf(c, -1012, "\t%s: %s", name, buf);
-  while (i)
-    {
-      i = int_set_format(ad, way, i, buf, CLI_MSG_SIZE - 1);
-      cli_printf(c, -1012, "\t\t%s", buf);
-    }
-}
+  int off = 0;
 
-static inline void
-ea_show_ec_set(struct cli *c, const char *name, const struct adata *ad, byte *buf)
-{
-  int nlen = strlen(name);
-  int i = ec_set_format(ad, 0, buf, CLI_MSG_SIZE - nlen - 3);
-  cli_printf(c, -1012, "\t%s: %s", name, buf);
-  while (i)
-    {
-      i = ec_set_format(ad, i, buf, CLI_MSG_SIZE - 1);
-      cli_printf(c, -1012, "\t\t%s", buf);
-    }
-}
+  if (c->json)
+    cli_json_string_start(c, name);
 
-static inline void
-ea_show_lc_set(struct cli *c, const char *name, const struct adata *ad, byte *buf)
-{
-  int nlen = strlen(name);
-  int i = lc_set_format(ad, 0, buf, CLI_MSG_SIZE - nlen - 3);
-  cli_printf(c, -1012, "\t%s: %s", name, buf);
-  while (i)
+  do
+  {
+    int more = off;
+    uint size = c->json ? (CLI_MSG_SIZE - 1) :
+      (more ? (CLI_MSG_SIZE - 1) : (CLI_MSG_SIZE - nlen - 3));
+    switch (e->type)
     {
-      i = lc_set_format(ad, i, buf, CLI_MSG_SIZE - 1);
-      cli_printf(c, -1012, "\t\t%s", buf);
+    case T_CLIST:
+      off = int_set_format(ad, ISF_COMMUNITY_LIST, off, buf, size);
+      break;
+    case T_ECLIST:
+      off = ec_set_format(ad, off, buf, size);
+      break;
+    default:
+      off = lc_set_format(ad, off, buf, size);
+      break;
     }
+    if (c->json)
+    {
+      if (more)
+	cli_json_string_part(c, " ");
+      cli_json_string_part(c, buf);
+    }
+    else if (more)
+      cli_printf(c, -1012, "\t\t%s", buf);
+    else
+      cli_printf(c, -1012, "\t%s: %s", name, buf);
+  } while (off);
+
+  if (c->json)
+    cli_json_string_end(c);
 }
 
 void
@@ -1507,19 +1513,16 @@ ea_show(struct cli *c, const eattr *e)
 	  as_path_format(ad, pos, end - pos);
 	  break;
 	case T_CLIST:
-	  ea_show_int_set(c, name, ad, ISF_COMMUNITY_LIST, buf);
-	  return;
 	case T_ECLIST:
-	  ea_show_ec_set(c, name, ad, buf);
-	  return;
 	case T_LCLIST:
-	  ea_show_lc_set(c, name, ad, buf);
+	  ea_show_set(c, name, e, buf);
 	  return;
 	case T_STRING:
 	  bsnprintf(pos, end - pos, "%s", (const char *) ad->data);
 	  break;
 	case T_NEXTHOP_LIST:
-	  ea_show_nexthop_list(c, (struct nexthop_adata *) e->u.ptr);
+	  if (!c->json)
+	    ea_show_nexthop_list(c, (struct nexthop_adata *) e->u.ptr);
 	  return;
 	case T_HOSTENTRY:
 	  ea_show_hostentry(ad, pos, end - pos);
@@ -1528,7 +1531,10 @@ ea_show(struct cli *c, const eattr *e)
 	  bsprintf(pos, "<type %02x>", e->type);
       }
 
-  cli_printf(c, -1012, "\t%s: %s", name, buf);
+  if (c->json)
+    cli_json_string(c, name, buf);
+  else
+    cli_printf(c, -1012, "\t%s: %s", name, buf);
 }
 
 static void

@@ -28,6 +28,16 @@ rt_show_table(struct rt_show_data *d)
 {
   struct cli *c = d->cli;
 
+  if (c->json)
+  {
+    cli_json_object(c, NULL);
+    cli_json_string(c, "name", d->tab->name);
+    if (d->stats != 2)
+      cli_json_array(c, "routes");
+    d->last_table = d->tab;
+    return;
+  }
+
   /* No table blocks in 'show route count' */
   if (d->stats == 2)
     return;
@@ -39,7 +49,90 @@ rt_show_table(struct rt_show_data *d)
 }
 
 static void
-rt_show_rte(struct cli *c, byte *ia, rte *e, struct rt_show_data *d, int primary)
+rt_json_table_end(struct cli *c, struct rt_show_data *d)
+{
+  if (d->last_table != d->tab)
+    return;
+  if (d->stats != 2)
+    cli_json_close(c); /* routes */
+  if (d->stats)
+  {
+    cli_json_object(c, "stats");
+    cli_json_uint(c, "shown", d->show_counter - d->show_counter_last);
+    cli_json_uint(c, "routes", d->rt_counter - d->rt_counter_last);
+    cli_json_uint(c, "networks", d->net_counter - d->net_counter_last);
+    cli_json_close(c);
+  }
+  cli_json_close(c); /* table */
+}
+
+static void
+rt_json_route(struct cli *c, const char *prefix, uint label, rte *e, ea_list *a,
+              struct nexthop_adata *nhad, int dest, int flowspec_valid,
+              struct hostentry_adata *had, ip_addr a_from, int primary,
+              int sync_error, const char *tm, const char *info, int verbose)
+{
+  cli_json_object(c, NULL);
+  cli_json_string(c, "prefix", prefix);
+  cli_json_string(c, "protocol", e->src->owner->name);
+  cli_json_string(c, "dest",
+      net_is_flow(e->net) ? flowspec_valid_name(flowspec_valid) :
+      had ? "recursive" : rta_dest_name(dest));
+  cli_json_uint(c, "preference", rt_get_preference(e));
+  cli_json_bool(c, "primary", primary);
+  cli_json_string(c, "lastmod", tm);
+  cli_json_string(c, "info", info + strspn(info, " "));
+  if (primary && sync_error)
+    cli_json_bool(c, "sync_error", 1);
+  if (ipa_nonzero(a_from))
+    cli_json_fmt(c, "from", "%I", a_from);
+  if (~label)
+    cli_json_uint(c, "mpls_label", label);
+
+  cli_json_array(c, "nexthops");
+  if ((dest == RTD_UNICAST) && nhad)
+    NEXTHOP_WALK(nh, nhad)
+    {
+      cli_json_object(c, NULL);
+      if (nh->iface)
+	cli_json_string(c, "interface", nh->iface->name);
+      if (ipa_nonzero(nh->gw))
+	cli_json_fmt(c, "gateway", "%I", nh->gw);
+      if (nh->labels)
+      {
+	cli_json_array(c, "mpls_labels");
+	for (uint i = 0; i < nh->labels; i++)
+	  cli_json_uint(c, NULL, nh->label[i]);
+	cli_json_close(c);
+      }
+      if (nh->flags & RNF_ONLINK)
+	cli_json_bool(c, "onlink", 1);
+      if (!NEXTHOP_ONE(nhad))
+	cli_json_uint(c, "weight", nh->weight + 1);
+      cli_json_close(c);
+    }
+  cli_json_close(c);
+
+  if (had)
+  {
+    char hetext[256];
+    ea_show_hostentry(&had->ad, hetext, sizeof hetext);
+    cli_json_string(c, "hostentry", hetext);
+  }
+
+  if (verbose)
+  {
+    cli_json_object(c, "attributes");
+    uint src = ea_get_int(a, &ea_gen_source, 0);
+    cli_json_fmt(c, "Type", "%s univ", rta_src_names[src]);
+    ea_show_list(c, a);
+    cli_json_close(c);
+  }
+  cli_json_close(c);
+}
+
+static void
+rt_show_rte(struct cli *c, byte *ia, uint label, rte *e, struct rt_show_data *d, int primary)
 {
   byte from[IPA_MAX_TEXT_LENGTH+8];
   byte tm[TM_DATETIME_BUFFER_SIZE], info[256];
@@ -54,10 +147,6 @@ rt_show_rte(struct cli *c, byte *ia, rte *e, struct rt_show_data *d, int primary
 
   tm_format_time(tm, c->tf ?: &d->tf_route, e->lastmod);
   ip_addr a_from = ea_get_ip(a, &ea_gen_from, IPA_NONE);
-  if (ipa_nonzero(a_from) && (!nhad || !ipa_equal(a_from, nhad->nh.gw)))
-    bsprintf(from, " from %I", a_from);
-  else
-    from[0] = 0;
 
   /* Need to normalize the attributes for dumping */
   if (d->verbose && !a->stored)
@@ -76,6 +165,18 @@ rt_show_rte(struct cli *c, byte *ia, rte *e, struct rt_show_data *d, int primary
   struct hostentry_adata *had = NULL;
   if (!net_is_flow(e->net) && (dest == RTD_NONE) && (heea = ea_find(a, &ea_gen_hostentry)))
     had = (struct hostentry_adata *) heea->u.ptr;
+
+  if (c->json)
+  {
+    rt_json_route(c, ia, label, e, a, nhad, dest, flowspec_valid, had, a_from,
+                  primary, sync_error, tm, info, d->verbose);
+    return;
+  }
+
+  if (ipa_nonzero(a_from) && (!nhad || !ipa_equal(a_from, nhad->nh.gw)))
+    bsprintf(from, " from %I", a_from);
+  else
+    from[0] = 0;
 
   cli_printf(c, -1007, "%-20s %s [%s %s%s]%s%s", ia,
       net_is_flow(e->net) ? flowspec_valid_name(flowspec_valid) : had ? "recursive" : rta_dest_name(dest),
@@ -207,7 +308,12 @@ rt_show_net(struct rt_show_data *d, const struct rt_export_feed *feed)
       {
 	uint label = ea_get_int(e->attrs, &ea_gen_mpls_label, ~0U);
 
-	if (first_show || (last_label != label))
+	if (c->json)
+	{
+	  if (first_show)
+	    net_format(feed->ni->addr, ia, sizeof(ia));
+	}
+	else if (first_show || (last_label != label))
 	{
 	  if (!~label)
 	    net_format(feed->ni->addr, ia, sizeof(ia));
@@ -217,7 +323,7 @@ rt_show_net(struct rt_show_data *d, const struct rt_export_feed *feed)
 	else
 	  ia[0] = 0;
 
-	rt_show_rte(c, ia, e, d, !d->tab->prefilter && !i);
+	rt_show_rte(c, ia, label, e, d, !d->tab->prefilter && !i);
 	first_show = 0;
 	last_label = label;
       }
@@ -290,7 +396,8 @@ rt_show_cont(struct cli *c)
   d->rt_counter_last   = d->rt_counter;
   d->net_counter_last  = d->net_counter;
 
-  if (d->tables_defined_by & RSD_TDB_SET)
+  if ((c->json && (d->addr_mode != TE_ADDR_EQUAL) && (d->addr_mode != TE_ADDR_FOR)) ||
+      (d->tables_defined_by & RSD_TDB_SET))
     rt_show_table(d);
 
   if (d->addr_mode == TE_ADDR_FOR)
@@ -322,7 +429,9 @@ rt_show_cont(struct cli *c)
     return rt_show_done(d);
   }
 
-  if (d->stats)
+  if (c->json)
+    rt_json_table_end(c, d);
+  else if (d->stats)
   {
     if (d->last_table != d->tab)
       rt_show_table(d);
@@ -339,7 +448,24 @@ rt_show_cont(struct cli *c)
     return;
 
   /* Printout total stats */
-  if (d->stats && (d->table_counter > 1))
+  if (c->json)
+  {
+    cli_json_close(c); /* tables */
+    if (d->stats)
+    {
+      cli_json_object(c, "totals");
+      cli_json_uint(c, "shown", d->show_counter);
+      cli_json_uint(c, "routes", d->rt_counter);
+      cli_json_uint(c, "networks", d->net_counter);
+      cli_json_uint(c, "tables", d->table_counter);
+      cli_json_close(c);
+    }
+    if (!d->rt_counter && ((d->addr_mode == TE_ADDR_EQUAL) || (d->addr_mode == TE_ADDR_FOR)))
+      cli_printf(d->cli, 8001, "Network not found");
+    else
+      cli_printf(d->cli, (d->stats && d->table_counter > 1) ? 14 : 0, "");
+  }
+  else if (d->stats && (d->table_counter > 1))
   {
     if (d->last_table) cli_printf(d->cli, -1007, "");
     cli_printf(d->cli, 14, "Total: %d of %d routes for %d networks in %d tables",
@@ -497,6 +623,9 @@ rt_show(struct rt_show_data *d)
 
   if (EMPTY_LIST(d->tables))
     cf_error("No suitable tables found");
+
+  if (this_cli->json)
+    cli_json_array(this_cli, "tables");
 
   d->tab = HEAD(d->tables);
 

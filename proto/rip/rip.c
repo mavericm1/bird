@@ -1298,6 +1298,41 @@ rip_show_interfaces(struct proto *P, const char *iff)
   struct rip_iface *ifa = NULL;
   struct rip_neighbor *n = NULL;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "interfaces"))
+      return;
+
+    struct rip_iface *ifa;
+    WALK_LIST(ifa, p->iface_list)
+    {
+      if (iff && !patmatch(iff, ifa->iface->name))
+	continue;
+
+      int nbrs = 0;
+      struct rip_neighbor *n;
+      WALK_LIST(n, ifa->neigh_list)
+	if (n->last_seen)
+	  nbrs++;
+
+      btime now_ = current_time();
+      btime timer = ((ifa->next_regular < TIME_INFINITY) && (ifa->next_regular > now_)) ?
+	(ifa->next_regular - now_) : 0;
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "interface", ifa->iface->name);
+      cli_json_string(c, "state", ifa->up ? "Up" : "Down");
+      cli_json_uint(c, "metric", ifa->cf->metric);
+      cli_json_uint(c, "neighbors", nbrs);
+      cli_json_uint(c, "timer_us", timer);
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
+
   if (p->p.proto_state != PS_UP)
   {
     cli_msg(-1021, "%s: is not up", p->p.name);
@@ -1332,6 +1367,40 @@ rip_show_neighbors(struct proto *P, const char *iff)
   struct rip_proto *p = (void *) P;
   struct rip_iface *ifa = NULL;
   struct rip_neighbor *n = NULL;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "neighbors"))
+      return;
+
+    struct rip_iface *ifa;
+    WALK_LIST(ifa, p->iface_list)
+    {
+      if (iff && !patmatch(iff, ifa->iface->name))
+	continue;
+
+      struct rip_neighbor *n;
+      WALK_LIST(n, ifa->neigh_list)
+      {
+	if (!n->last_seen)
+	  continue;
+
+	btime timer = current_time() - n->last_seen;
+
+	cli_json_object(c, NULL);
+	cli_json_fmt(c, "address", "%I", n->nbr->addr);
+	cli_json_string(c, "interface", ifa->iface->name);
+	cli_json_uint(c, "metric", ifa->cf->metric);
+	cli_json_uint(c, "routes", n->uc);
+	cli_json_uint(c, "seen_us", timer);
+	cli_json_close(c);
+      }
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {

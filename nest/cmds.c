@@ -27,6 +27,28 @@ cmd_show_status(void)
   struct timeformat *tf = this_cli->tf ?: &gr->tf_base;
   byte tim[TM_DATETIME_BUFFER_SIZE];
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_object(c, "status");
+    cli_json_string(c, "version", BIRD_VERSION);
+    cli_json_fmt(c, "router_id", "%R", gr->router_id);
+    cli_json_string(c, "hostname", gr->hostname);
+    tm_format_time(tim, tf, current_time());
+    cli_json_string(c, "server_time", tim);
+    tm_format_time(tim, tf, boot_time);
+    cli_json_string(c, "last_reboot", tim);
+    tm_format_time(tim, tf, gr->load_time);
+    cli_json_string(c, "last_reconfiguration", tim);
+    cli_json_string(c, "state", shutting_down ? "shutting_down" :
+                    configuring ? "reconfiguring" : "running");
+    graceful_restart_show_status();
+    cli_json_close(c);
+    cli_msg(13, "");
+    rcu_read_unlock();
+    return;
+  }
+
   cli_msg(-1000, "BIRD " BIRD_VERSION);
   tm_format_time(tim, tf, current_time());
   cli_msg(-1011, "Router ID is %R", gr->router_id);
@@ -52,6 +74,39 @@ cmd_show_status(void)
 void
 cmd_show_symbols(struct sym_show_data *sd)
 {
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_array(c, "symbols");
+    if (sd->sym)
+    {
+      cli_json_object(c, NULL);
+      cli_json_string(c, "name", sd->sym->name);
+      cli_json_string(c, "type", cf_symbol_class_name(sd->sym));
+      cli_json_close(c);
+      cli_json_close(c);
+      cli_msg(1010, "");
+      return;
+    }
+
+    for (const struct sym_scope *scope = sd->config->root_scope; scope; scope = scope->next)
+      HASH_WALK(scope->hash, next, sym)
+      {
+	if (sd->type && (sym->class != sd->type))
+	  continue;
+
+	cli_json_object(c, NULL);
+	cli_json_string(c, "name", sym->name);
+	cli_json_string(c, "type", cf_symbol_class_name(sym));
+	cli_json_close(c);
+      }
+      HASH_WALK_END;
+
+    cli_json_close(c);
+    cli_msg(0, "");
+    return;
+  }
+
   if (sd->sym)
     cli_msg(1010, "%-8s\t%s", sd->sym->name, cf_symbol_class_name(sd->sym));
   else
@@ -112,9 +167,54 @@ print_size(char *dsc, struct resmem vals)
 extern pool *rt_table_pool;
 extern pool *rta_pool;
 
+static void
+json_mem_entry(cli *c, const char *key, struct resmem vals)
+{
+  cli_json_object(c, key);
+  cli_json_uint(c, "effective", vals.effective);
+  cli_json_uint(c, "overhead", vals.overhead);
+  cli_json_close(c);
+}
+
 void
 cmd_show_memory(void)
 {
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    struct resmem total = rmemsize(&root_pool);
+    cli_json_object(c, "memory");
+    json_mem_entry(c, "routing_tables", rmemsize(rt_table_pool));
+    json_mem_entry(c, "route_attributes", rmemsize(rta_pool));
+    json_mem_entry(c, "protocols", rmemsize(proto_pool));
+    json_mem_entry(c, "current_config", rmemsize(config_pool));
+#ifdef HAVE_MMAP
+    uint hot_pages = atomic_load_explicit(&pages_kept, memory_order_relaxed)
+		  + atomic_load_explicit(&pages_kept_locally, memory_order_relaxed);
+    uint cold_pages_index = atomic_load_explicit(&pages_kept_cold_index, memory_order_relaxed);
+    struct resmem standby = { .overhead = (u64) page_size * (hot_pages + cold_pages_index) };
+    json_mem_entry(c, "standby_memory", standby);
+    total.overhead += standby.overhead;
+#endif
+    json_mem_entry(c, "total", total);
+
+#ifdef HAVE_MMAP
+    uint cold_pages = atomic_load_explicit(&pages_kept_cold, memory_order_relaxed);
+    uint pages_total_loc = atomic_load_explicit(&pages_total, memory_order_relaxed);
+    uint pages_active = pages_total_loc - hot_pages - cold_pages_index - cold_pages;
+    cli_json_object(c, "pages");
+    cli_json_uint(c, "page_size", page_size);
+    cli_json_uint(c, "active_bytes", (u64) page_size * pages_active);
+    cli_json_uint(c, "kept_free_bytes", (u64) page_size * (hot_pages + cold_pages_index));
+    cli_json_uint(c, "cold_free_bytes", (u64) page_size * cold_pages);
+    cli_json_close(c);
+#endif
+
+    cli_json_close(c);
+    cli_msg(0, "");
+    return;
+  }
+
   cli_msg(-1018, "BIRD memory usage");
   cli_msg(-1018, "%-17s Effective    Overhead", "");
   print_size("Routing tables:", rmemsize(rt_table_pool));

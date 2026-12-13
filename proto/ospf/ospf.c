@@ -772,6 +772,21 @@ ospf_sh_neigh(struct proto *P, const char *iff)
   struct ospf_iface *ifa = NULL;
   struct ospf_neighbor *n;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "neighbors"))
+      return;
+
+    WALK_LIST(ifa, p->iface_list)
+      if ((iff == NULL) || patmatch(iff, ifa->ifname))
+	WALK_LIST(n, ifa->neigh_list)
+	  ospf_sh_neigh_info(n);
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
+
   if (p->p.proto_state != PS_UP)
   {
     cli_msg(-1013, "%s: is not up", p->p.name);
@@ -795,6 +810,90 @@ ospf_sh(struct proto *P)
   struct ospf_iface *ifa;
   struct ospf_neighbor *n;
   int ifano, nno, adjno, firstfib;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, NULL))
+      return;
+
+    cli_json_bool(c, "rfc1583_compatibility", !!p->rfc1583);
+    cli_json_bool(c, "stub_router", !!p->stub_router);
+    cli_json_uint(c, "rt_scheduler_tick", p->tick);
+    cli_json_uint(c, "area_count", p->areano);
+    cli_json_uint(c, "lsa_count", p->gr->hash_entries);
+
+    cli_json_array(c, "areas");
+    WALK_LIST(oa, p->area_list)
+    {
+      byte abuf[16];
+      bsprintf(abuf, "%R", oa->areaid);
+      ifano = nno = adjno = 0;
+      WALK_LIST(ifa, p->iface_list)
+      {
+	if (oa == ifa->oa)
+	{
+	  ifano++;
+	  WALK_LIST(n, ifa->neigh_list)
+	  {
+	    nno++;
+	    if (n->state == NEIGHBOR_FULL)
+	      adjno++;
+	  }
+	}
+      }
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "area", abuf);
+      cli_json_uint(c, "area_id", oa->areaid);
+      cli_json_bool(c, "backbone", oa->areaid == 0);
+      cli_json_bool(c, "stub", !!oa_is_stub(oa));
+      cli_json_bool(c, "nssa", !!oa_is_nssa(oa));
+      cli_json_bool(c, "transit", !!oa->trcap);
+      if (oa_is_nssa(oa))
+      {
+	cli_json_bool(c, "nssa_translation", !!oa->translate);
+	if (oa->translate == TRANS_WAIT)
+	  cli_json_bool(c, "nssa_translation_rundown", 1);
+      }
+      cli_json_uint(c, "interface_count", ifano);
+      cli_json_uint(c, "neighbor_count", nno);
+      cli_json_uint(c, "adjacent_neighbor_count", adjno);
+
+      cli_json_array(c, "area_networks");
+      FIB_WALK(&oa->net_fib, struct area_net, anet)
+      {
+	byte nbuf[NET_MAX_TEXT_LENGTH + 1];
+	net_format(anet->fn.addr, nbuf, sizeof(nbuf));
+	cli_json_object(c, NULL);
+	cli_json_string(c, "prefix", nbuf);
+	cli_json_bool(c, "hidden", !!anet->hidden);
+	cli_json_bool(c, "active", !!anet->active);
+	cli_json_close(c);
+      }
+      FIB_WALK_END;
+      cli_json_close(c);
+
+      cli_json_array(c, "area_external_networks");
+      FIB_WALK(&oa->enet_fib, struct area_net, anet)
+      {
+	byte nbuf[NET_MAX_TEXT_LENGTH + 1];
+	net_format(anet->fn.addr, nbuf, sizeof(nbuf));
+	cli_json_object(c, NULL);
+	cli_json_string(c, "prefix", nbuf);
+	cli_json_bool(c, "hidden", !!anet->hidden);
+	cli_json_bool(c, "active", !!anet->active);
+	cli_json_close(c);
+      }
+      FIB_WALK_END;
+      cli_json_close(c);
+
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {
@@ -875,6 +974,20 @@ ospf_sh_iface(struct proto *P, const char *iff)
 {
   struct ospf_proto *p = (struct ospf_proto *) P;
   struct ospf_iface *ifa = NULL;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "interfaces"))
+      return;
+
+    WALK_LIST(ifa, p->iface_list)
+      if ((iff == NULL) || patmatch(iff, ifa->ifname))
+	ospf_iface_info(ifa);
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {
@@ -1028,6 +1141,14 @@ ext_compare_for_state(const void *p1, const void *p2)
 static inline void
 show_lsa_distance(struct top_hash_entry *he)
 {
+  if (this_cli->json)
+  {
+    cli_json_bool(this_cli, "reachable", he->color == INSPF);
+    if (he->color == INSPF)
+      cli_json_uint(this_cli, "distance", he->dist);
+    return;
+  }
+
   if (he->color == INSPF)
     cli_msg(-1016, "\t\tdistance %u", he->dist);
   else
@@ -1038,6 +1159,92 @@ static inline void
 show_lsa_router(struct ospf_proto *p, struct top_hash_entry *he, int verbose)
 {
   struct ospf_lsa_rt_walk rtl;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte buf[NET_MAX_TEXT_LENGTH + 16];
+
+    cli_json_object(c, NULL);
+    cli_json_string(c, "type", "router");
+    bsprintf(buf, "%R", he->lsa.rt);
+    cli_json_string(c, "router_id", buf);
+    show_lsa_distance(he);
+    cli_json_array(c, "links");
+
+    lsa_walk_rt_init(p, he, &rtl);
+    while (lsa_walk_rt(&rtl))
+      if (rtl.type == LSART_VLNK)
+      {
+	cli_json_object(c, NULL);
+	cli_json_string(c, "type", "vlink");
+	bsprintf(buf, "%R", rtl.id);
+	cli_json_string(c, "router_id", buf);
+	cli_json_uint(c, "metric", rtl.metric);
+	cli_json_close(c);
+      }
+
+    lsa_walk_rt_init(p, he, &rtl);
+    while (lsa_walk_rt(&rtl))
+      if (rtl.type == LSART_PTP)
+      {
+	cli_json_object(c, NULL);
+	cli_json_string(c, "type", "router");
+	bsprintf(buf, "%R", rtl.id);
+	cli_json_string(c, "router_id", buf);
+	cli_json_uint(c, "metric", rtl.metric);
+	cli_json_close(c);
+      }
+
+    lsa_walk_rt_init(p, he, &rtl);
+    while (lsa_walk_rt(&rtl))
+      if (rtl.type == LSART_NET)
+      {
+	cli_json_object(c, NULL);
+	cli_json_string(c, "type", "network");
+	if (ospf_is_v2(p))
+	{
+	  struct top_hash_entry *net_he = ospf_hash_find_net2(p->gr, he->domain, rtl.id);
+	  if (net_he && (net_he->lsa.age < LSA_MAXAGE))
+	  {
+	    struct ospf_lsa_header *net_lsa = &(net_he->lsa);
+	    struct ospf_lsa_net *net_ln = net_he->lsa_body;
+	    bsprintf(buf, "%I/%d", ipa_from_u32(net_lsa->id & net_ln->optx), u32_masklen(net_ln->optx));
+	    cli_json_string(c, "prefix", buf);
+	  }
+	  else
+	  {
+	    bsprintf(buf, "%R", rtl.id);
+	    cli_json_string(c, "dr", buf);
+	  }
+	}
+	else
+	{
+	  bsprintf(buf, "%R-%u", rtl.id, rtl.nif);
+	  cli_json_string(c, "network_id", buf);
+	}
+	cli_json_uint(c, "metric", rtl.metric);
+	cli_json_close(c);
+      }
+
+    if (ospf_is_v2(p) && verbose)
+    {
+      lsa_walk_rt_init(p, he, &rtl);
+      while (lsa_walk_rt(&rtl))
+	if (rtl.type == LSART_STUB)
+	{
+	  cli_json_object(c, NULL);
+	  cli_json_string(c, "type", "stubnet");
+	  bsprintf(buf, "%I/%d", ipa_from_u32(rtl.id), u32_masklen(rtl.data));
+	  cli_json_string(c, "prefix", buf);
+	  cli_json_uint(c, "metric", rtl.metric);
+	  cli_json_close(c);
+	}
+    }
+
+    /* Leave "links" array and node object open for secondary LSAs */
+    return;
+  }
 
   cli_msg(-1016, "");
   cli_msg(-1016, "\trouter %R", he->lsa.rt);
@@ -1095,6 +1302,40 @@ show_lsa_network(struct top_hash_entry *he, int ospf2)
   struct ospf_lsa_net *ln = he->lsa_body;
   u32 i;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte buf[NET_MAX_TEXT_LENGTH + 16];
+
+    cli_json_object(c, NULL);
+    cli_json_string(c, "type", "network");
+    if (ospf2)
+    {
+      bsprintf(buf, "%I/%d", ipa_from_u32(lsa->id & ln->optx), u32_masklen(ln->optx));
+      cli_json_string(c, "prefix", buf);
+      bsprintf(buf, "%R", lsa->rt);
+      cli_json_string(c, "dr", buf);
+    }
+    else
+    {
+      bsprintf(buf, "%R-%u", lsa->rt, lsa->id);
+      cli_json_string(c, "network_id", buf);
+    }
+    show_lsa_distance(he);
+
+    cli_json_array(c, "routers");
+    for (i = 0; i < lsa_net_count(lsa); i++)
+    {
+      bsprintf(buf, "%R", ln->routers[i]);
+      cli_json_string(c, NULL, buf);
+    }
+    cli_json_close(c);
+
+    /* Open "entries" array for any attached OSPFv3 prefix LSAs */
+    cli_json_array(c, "entries");
+    return;
+  }
+
   if (ospf2)
   {
     cli_msg(-1016, "");
@@ -1121,6 +1362,18 @@ show_lsa_sum_net(struct top_hash_entry *he, int ospf2, int af)
   u32 metric;
 
   lsa_parse_sum_net(he, ospf2, af, &net, &pxopts, &metric);
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte buf[NET_MAX_TEXT_LENGTH + 1];
+    net_format(&net, buf, sizeof(buf));
+    cli_json_object(c, NULL);
+    cli_json_string(c, "type", "xnetwork");
+    cli_json_string(c, "prefix", buf);
+    cli_json_uint(c, "metric", metric);
+    cli_json_close(c);
+    return;
+  }
   cli_msg(-1016, "\t\txnetwork %N metric %u", &net, metric);
 }
 
@@ -1132,6 +1385,18 @@ show_lsa_sum_rt(struct top_hash_entry *he, int ospf2)
   u32 options;
 
   lsa_parse_sum_rt(he, ospf2, &dst_rid, &metric, &options);
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte buf[16];
+    bsprintf(buf, "%R", dst_rid);
+    cli_json_object(c, NULL);
+    cli_json_string(c, "type", "xrouter");
+    cli_json_string(c, "router_id", buf);
+    cli_json_uint(c, "metric", metric);
+    cli_json_close(c);
+    return;
+  }
   cli_msg(-1016, "\t\txrouter %R metric %u", dst_rid, metric);
 }
 
@@ -1147,6 +1412,30 @@ show_lsa_external(struct top_hash_entry *he, int ospf2, int af)
     he->domain = 0; /* Unmark the LSA */
 
   lsa_parse_ext(he, ospf2, af, &rt);
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte buf[NET_MAX_TEXT_LENGTH + 16];
+    net_format(&rt.net, buf, sizeof(buf));
+    cli_json_object(c, NULL);
+    cli_json_string(c, "type", (he->lsa_type == LSA_T_NSSA) ? "nssa-ext" : "external");
+    cli_json_string(c, "prefix", buf);
+    cli_json_uint(c, "metric", rt.metric);
+    cli_json_uint(c, "metric_type", rt.ebit ? 2 : 1);
+    if (rt.fbit)
+    {
+      bsprintf(buf, "%I", rt.fwaddr);
+      cli_json_string(c, "via", buf);
+    }
+    if (rt.tag)
+    {
+      bsprintf(buf, "%08x", rt.tag);
+      cli_json_string(c, "tag", buf);
+    }
+    cli_json_close(c);
+    return;
+  }
 
   if (rt.fbit)
     bsprintf(str_via, " via %I", rt.fwaddr);
@@ -1185,6 +1474,20 @@ show_lsa_prefix(struct top_hash_entry *he, struct top_hash_entry *cnode, int af)
 
     buf = ospf3_get_prefix(buf, af, &net, &pxopts, &metric);
 
+    if (this_cli->json)
+    {
+      cli *c = this_cli;
+      byte nbuf[NET_MAX_TEXT_LENGTH + 1];
+      net_format(&net, nbuf, sizeof(nbuf));
+      cli_json_object(c, NULL);
+      cli_json_string(c, "type", (px->ref_type == LSA_T_RT) ? "stubnet" : "address");
+      cli_json_string(c, "prefix", nbuf);
+      if (px->ref_type == LSA_T_RT)
+	cli_json_uint(c, "metric", metric);
+      cli_json_close(c);
+      continue;
+    }
+
     if (px->ref_type == LSA_T_RT)
       cli_msg(-1016, "\t\tstubnet %N metric %u", &net, metric);
     else
@@ -1203,6 +1506,13 @@ ospf_sh_state(struct proto *P, int verbose, int reachable)
 
   if (p->p.proto_state != PS_UP)
   {
+    if (this_cli->json)
+    {
+      cli_json_string(this_cli, "protocol", p->p.name);
+      cli_json_string(this_cli, "state", "down");
+      cli_msg(0, "");
+      return;
+    }
     cli_msg(-1016, "%s: is not up", p->p.name);
     cli_msg(0, "");
     return;
@@ -1281,6 +1591,14 @@ ospf_sh_state(struct proto *P, int verbose, int reachable)
    * one opened).
    */
 
+  if (this_cli->json)
+  {
+    cli_json_string(this_cli, "protocol", p->p.name);
+    cli_json_string(this_cli, "state", "up");
+    cli_json_array(this_cli, "areas");
+  }
+
+  int area_open = 0;
   ix = 0;
   for (i = 0; i < j1; i++)
   {
@@ -1294,10 +1612,28 @@ ospf_sh_state(struct proto *P, int verbose, int reachable)
       {
 	cnode = he;
 
-	if (he->domain != last_area)
+	if (!area_open || (he->domain != last_area))
 	{
-	  cli_msg(-1016, "");
-	  cli_msg(-1016, "area %R", he->domain);
+	  if (this_cli->json)
+	  {
+	    byte abuf[16];
+	    if (area_open)
+	    {
+	      cli_json_close(this_cli); /* nodes */
+	      cli_json_close(this_cli); /* area */
+	    }
+	    cli_json_object(this_cli, NULL);
+	    bsprintf(abuf, "%R", he->domain);
+	    cli_json_string(this_cli, "area", abuf);
+	    cli_json_uint(this_cli, "area_id", he->domain);
+	    cli_json_array(this_cli, "nodes");
+	    area_open = 1;
+	  }
+	  else
+	  {
+	    cli_msg(-1016, "");
+	    cli_msg(-1016, "area %R", he->domain);
+	  }
 	  last_area = he->domain;
 	  ix = 0;
 	}
@@ -1351,8 +1687,24 @@ ospf_sh_state(struct proto *P, int verbose, int reachable)
       while ((ix < jx) && (hex[ix]->lsa.rt == cnode->lsa.rt))
 	show_lsa_external(hex[ix++], ospf2, af);
 
+      if (this_cli->json)
+      {
+	cli_json_close(this_cli); /* links / entries */
+	cli_json_close(this_cli); /* node */
+      }
+
       cnode = NULL;
     }
+  }
+
+  if (this_cli->json)
+  {
+    if (area_open)
+    {
+      cli_json_close(this_cli); /* nodes */
+      cli_json_close(this_cli); /* area */
+    }
+    cli_json_close(this_cli); /* areas */
   }
 
   int hdr = 0;
@@ -1371,20 +1723,48 @@ ospf_sh_state(struct proto *P, int verbose, int reachable)
 
       if (!hdr)
       {
-	cli_msg(-1016, "");
-	cli_msg(-1016, "other ASBRs");
+	if (this_cli->json)
+	  cli_json_array(this_cli, "other_asbrs");
+	else
+	{
+	  cli_msg(-1016, "");
+	  cli_msg(-1016, "other ASBRs");
+	}
 	hdr = 1;
       }
 
       if (he->lsa.rt != last_rt)
       {
-	cli_msg(-1016, "");
-	cli_msg(-1016, "\trouter %R", he->lsa.rt);
+	if (this_cli->json)
+	{
+	  byte rbuf[16];
+	  if (last_rt != 0xFFFFFFFF)
+	  {
+	    cli_json_close(this_cli); /* externals */
+	    cli_json_close(this_cli); /* asbr */
+	  }
+	  cli_json_object(this_cli, NULL);
+	  bsprintf(rbuf, "%R", he->lsa.rt);
+	  cli_json_string(this_cli, "router_id", rbuf);
+	  cli_json_array(this_cli, "externals");
+	}
+	else
+	{
+	  cli_msg(-1016, "");
+	  cli_msg(-1016, "\trouter %R", he->lsa.rt);
+	}
 	last_rt = he->lsa.rt;
       }
 
       show_lsa_external(he, ospf2, af);
     }
+  }
+
+  if (this_cli->json && hdr)
+  {
+    cli_json_close(this_cli); /* externals */
+    cli_json_close(this_cli); /* asbr */
+    cli_json_close(this_cli); /* other_asbrs */
   }
 
   cli_msg(0, "");
@@ -1431,6 +1811,13 @@ ospf_sh_lsadb(struct lsadb_show_data *ld)
 
   if (p->p.proto_state != PS_UP)
   {
+    if (this_cli->json)
+    {
+      cli_json_string(this_cli, "protocol", p->p.name);
+      cli_json_string(this_cli, "state", "down");
+      cli_msg(0, "");
+      return;
+    }
     cli_msg(-1017, "%s: is not up", p->p.name);
     cli_msg(0, "");
     return;
@@ -1450,6 +1837,67 @@ ospf_sh_lsadb(struct lsadb_show_data *ld)
   ASSERT(j <= num);
 
   qsort(hea, j, sizeof(struct top_hash_entry *), lsa_compare_for_lsadb);
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_string(c, "protocol", p->p.name);
+    cli_json_string(c, "state", "up");
+    cli_json_array(c, "lsas");
+    for (i = 0; i < j; i++)
+    {
+      struct ospf_lsa_header *lsa = &(hea[i]->lsa);
+      u16 lsa_type = lsa->type_raw & type_mask;
+      u16 dscope = LSA_SCOPE(hea[i]->lsa_type);
+      byte buf[32];
+
+      if (ld->scope && (dscope != (ld->scope & 0xf000)))
+	continue;
+      if ((ld->scope == LSA_SCOPE_AREA) && (hea[i]->domain != ld->area))
+	continue;
+      if (ld->type && ((lsa_type & 0x0fff) != (ld->type & 0x0fff)))
+	continue;
+      if (ld->lsid && (lsa->id != ld->lsid))
+	continue;
+      if (ld->router && (lsa->rt != ld->router))
+	continue;
+
+      cli_json_object(c, NULL);
+      switch (dscope)
+      {
+      case LSA_SCOPE_AS:
+	cli_json_string(c, "scope", "global");
+	break;
+      case LSA_SCOPE_AREA:
+	cli_json_string(c, "scope", "area");
+	bsprintf(buf, "%R", hea[i]->domain);
+	cli_json_string(c, "area", buf);
+	break;
+      case LSA_SCOPE_LINK:
+      {
+	struct iface *ifa = if_find_by_index(hea[i]->domain);
+	cli_json_string(c, "scope", "link");
+	cli_json_string(c, "interface", (ifa != NULL) ? ifa->name : "?");
+	break;
+      }
+      }
+      bsprintf(buf, "%04x", lsa_type);
+      cli_json_string(c, "type", buf);
+      bsprintf(buf, "%R", lsa->id);
+      cli_json_string(c, "ls_id", buf);
+      bsprintf(buf, "%R", lsa->rt);
+      cli_json_string(c, "router", buf);
+      bsprintf(buf, "%08x", lsa->sn);
+      cli_json_string(c, "sequence", buf);
+      cli_json_uint(c, "age", lsa->age);
+      bsprintf(buf, "%04x", lsa->checksum);
+      cli_json_string(c, "checksum", buf);
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_msg(0, "");
+    return;
+  }
 
   for (i = 0; i < j; i++)
   {

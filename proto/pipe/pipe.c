@@ -268,6 +268,72 @@ pipe_show_proto_info(struct proto *P)
 {
   struct pipe_proto *p = (void *) P;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_array(c, "channels");
+    cli_json_object(c, NULL);
+    cli_json_string(c, "name", "main");
+    cli_json_string(c, "table", p->pri->table->name);
+    cli_json_string(c, "peer_table", p->sec->table->name);
+    cli_json_string(c, "import_state", rt_export_state_name(rt_export_get_state(&p->sec->out_req)));
+    cli_json_string(c, "export_state", rt_export_state_name(rt_export_get_state(&p->pri->out_req)));
+    cli_json_string(c, "import_filter", filter_name(p->sec->out_filter));
+    cli_json_string(c, "export_filter", filter_name(p->pri->out_filter));
+    channel_show_limit(&p->pri->in_limit, "import_limit",
+        (p->pri->limit_active & (1 << PLD_IN)), p->pri->limit_actions[PLD_IN]);
+    channel_show_limit(&p->sec->in_limit, "export_limit",
+        (p->sec->limit_active & (1 << PLD_IN)), p->sec->limit_actions[PLD_IN]);
+    if (P->proto_state == PS_UP)
+    {
+      struct channel_import_stats *s1i = &p->pri->import_stats;
+      struct channel_export_stats *s1e = &p->pri->export_stats;
+      struct channel_import_stats *s2i = &p->sec->import_stats;
+      struct channel_export_stats *s2e = &p->sec->export_stats;
+      struct rt_import_stats *rs1i = p->pri->in_req.hook ? &p->pri->in_req.hook->stats : NULL;
+      struct rt_export_stats *rs1e = &p->pri->out_req.stats;
+      struct rt_import_stats *rs2i = p->sec->in_req.hook ? &p->sec->in_req.hook->stats : NULL;
+      struct rt_export_stats *rs2e = &p->sec->out_req.stats;
+
+      cli_json_object(c, "routes");
+      cli_json_uint(c, "imported", p->pri->in_limit.count);
+      cli_json_uint(c, "exported", p->sec->in_limit.count);
+      cli_json_close(c);
+
+      cli_json_object(c, "route_change_stats");
+      cli_json_object(c, "import_updates");
+      cli_json_uint(c, "received", rs2e->updates_received);
+      cli_json_uint(c, "rejected", s2e->updates_rejected + s1i->updates_invalid);
+      cli_json_uint(c, "filtered", s2e->updates_filtered);
+      cli_json_uint(c, "ignored", rs1i ? rs1i->updates_ignored : 0);
+      cli_json_uint(c, "accepted", rs1i ? rs1i->updates_accepted : 0);
+      cli_json_close(c);
+      cli_json_object(c, "import_withdraws");
+      cli_json_uint(c, "received", rs2e->withdraws_received);
+      cli_json_uint(c, "rejected", s1i->withdraws_invalid);
+      cli_json_uint(c, "ignored", rs1i ? rs1i->withdraws_ignored : 0);
+      cli_json_uint(c, "accepted", rs1i ? rs1i->withdraws_accepted : 0);
+      cli_json_close(c);
+      cli_json_object(c, "export_updates");
+      cli_json_uint(c, "received", rs1e->updates_received);
+      cli_json_uint(c, "rejected", s1e->updates_rejected + s2i->updates_invalid);
+      cli_json_uint(c, "filtered", s1e->updates_filtered);
+      cli_json_uint(c, "ignored", rs2i ? rs2i->updates_ignored : 0);
+      cli_json_uint(c, "accepted", rs2i ? rs2i->updates_accepted : 0);
+      cli_json_close(c);
+      cli_json_object(c, "export_withdraws");
+      cli_json_uint(c, "received", rs1e->withdraws_received);
+      cli_json_uint(c, "rejected", s2i->withdraws_invalid);
+      cli_json_uint(c, "ignored", rs2i ? rs2i->withdraws_ignored : 0);
+      cli_json_uint(c, "accepted", rs2i ? rs2i->withdraws_accepted : 0);
+      cli_json_close(c);
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
+
   cli_msg(-1006, "  Channel %s", "main");
   cli_msg(-1006, "    Table:          %s", p->pri->table->name);
   cli_msg(-1006, "    Peer table:     %s", p->sec->table->name);

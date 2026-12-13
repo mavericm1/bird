@@ -34,6 +34,7 @@
 #include "lib/resource.h"
 #include "lib/string.h"
 #include "client/client.h"
+#include "nest/cli-json.h"
 #include "sysdep/unix/unix.h"
 
 #define SERVER_READ_BUF_LEN 4096
@@ -273,7 +274,9 @@ server_got_reply(char *x)
   int code;
   int len = 0;
 
-  if (*x == '+')                        /* Async reply */
+  if ((*x == '+') && (last_code == CLI_JSON_FRAGMENT))
+    fprintf(stderr, ">>> %s\n", x+1);
+  else if (*x == '+')                   /* Async reply */
     PRINTF(len, ">>> %s\n", x+1);
   else if (x[0] == ' ')                 /* Continuation */
     PRINTF(len, "%s%s\n", verbose ? "     " : "", x+1);
@@ -281,7 +284,16 @@ server_got_reply(char *x)
            sscanf(x, "%d", &code) == 1 && code >= 0 && code < 10000 &&
            (x[4] == ' ' || x[4] == '-'))
     {
-      if (code)
+      /* JSON fragments may end inside a string or a UTF-8 sequence. */
+      if ((code == CLI_JSON_FRAGMENT) && (x[4] == '-'))
+      {
+        last_code = code;
+        PRINTF(len, "%s", x+5);
+        return;
+      }
+      if (last_code == CLI_JSON_FRAGMENT)
+        PRINTF(len, "%s\n", x+5);
+      else if (code && !(init_cmd && (code < 8000) && cli_json_suffix(init_cmd)))
         PRINTF(len, "%s\n", verbose ? x : x+5);
 
       last_code = code;
