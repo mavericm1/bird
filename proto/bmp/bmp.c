@@ -1397,6 +1397,24 @@ bmp_show_proto_info(struct proto *P)
 
   if (P->proto_state != PS_DOWN)
   {
+    if (this_cli->json)
+    {
+      cli *c = this_cli;
+      cli_json_object(c, "bmp");
+      cli_json_fmt(c, "station_address", "%I", p->station_ip);
+      cli_json_uint(c, "station_port", p->station_port);
+      if (!ipa_zero(p->local_addr))
+	cli_json_fmt(c, "local_address", "%I", p->local_addr);
+      if (p->sock_err)
+	cli_json_fmt(c, "last_error", "%M", p->sock_err);
+      cli_json_uint(c, "pending_tx_bytes", p->tx_pending_count * (u64) page_size);
+      cli_json_uint(c, "pending_tx_limit_bytes", p->tx_pending_limit * (u64) page_size);
+      cli_json_uint(c, "session_tx_bytes", p->tx_sent);
+      cli_json_uint(c, "total_tx_bytes", p->tx_sent_total);
+      cli_json_close(c);
+      return;
+    }
+
     cli_msg(-1006, "  %-19s %I", "Station address:", p->station_ip);
     cli_msg(-1006, "  %-19s %u", "Station port:", p->station_port);
 

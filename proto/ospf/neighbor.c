@@ -850,6 +850,31 @@ ospf_sh_neigh_info(struct ospf_neighbor *n)
       pos = "Other";
   }
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte rbuf[16], ipbuf[IPA_MAX_TEXT_LENGTH + 1], pbuf[8];
+    uint plen;
+
+    bsprintf(rbuf, "%R", n->rid);
+    bsprintf(ipbuf, "%I", n->ip);
+    strcpy(pbuf, pos);
+    plen = strlen(pbuf);
+    while (plen && (pbuf[plen - 1] == ' '))
+      pbuf[--plen] = 0;
+
+    cli_json_object(c, NULL);
+    cli_json_string(c, "router_id", rbuf);
+    cli_json_uint(c, "priority", n->priority);
+    cli_json_string(c, "state", ospf_ns_names[n->state]);
+    cli_json_string(c, "role", pbuf);
+    cli_json_uint(c, "dead_timer_us", tm_remains(n->inactim));
+    cli_json_string(c, "interface", ifa->ifname);
+    cli_json_string(c, "ip", ipbuf);
+    cli_json_close(c);
+    return;
+  }
+
   cli_msg(-1013, "%-12R\t%3u\t%s/%s\t%6t\t%-10s %I",
 	  n->rid, n->priority, ospf_ns_names[n->state], pos,
 	  tm_remains(n->inactim), ifa->ifname, n->ip);

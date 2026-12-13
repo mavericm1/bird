@@ -39,6 +39,7 @@ typedef struct cli {
   void (*cleanup)(struct cli *c);
   void *rover;				/* Private to continuation routine */
   int last_reply;
+  struct cli_json *json;                 /* Current command, lives in parser_pool */
   int restricted;			/* CLI is restricted to read-only commands */
   struct timeformat *tf;		/* Time format override */
   struct linpool *parser_pool;		/* Pool used during parsing */
@@ -84,12 +85,27 @@ static inline void cli_printf(cli *cli, int code, const char *fmt, ...)
   va_end(args);
 }
 
+/* Use NULL keys for array elements. The CLI opens and closes the root. */
+void cli_json_object(cli *, const char *key);
+void cli_json_array(cli *, const char *key);
+void cli_json_close(cli *);
+void cli_json_string(cli *, const char *key, const char *value);
+void cli_json_fmt(cli *, const char *key, const char *fmt, ...);
+void cli_json_uint(cli *, const char *key, u64 value);
+void cli_json_int(cli *, const char *key, s64 value);
+void cli_json_bool(cli *, const char *key, int value);
+void cli_json_null(cli *, const char *key);
+void cli_json_string_start(cli *, const char *key);
+void cli_json_string_part(cli *, const char *value);
+void cli_json_string_end(cli *);
+int cli_json_depth(cli *);
+
 #define cli_msg(x...) cli_printf(this_cli, x)
 void cli_set_log_echo(cli *, uint mask, uint size);
 void cli_set_timeformat(cli *c, const struct timeformat tf);
 
 static inline void cli_separator(cli *c)
-{ if (c->last_reply) cli_printf(c, -c->last_reply, ""); };
+{ if (!c->json && c->last_reply) cli_printf(c, -c->last_reply, ""); };
 
 /* Functions provided to sysdep layer */
 

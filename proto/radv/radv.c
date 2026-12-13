@@ -856,6 +856,32 @@ radv_show_interfaces(struct proto *P, const char *iff)
   struct radv_proto *p = SKIP_BACK(struct radv_proto, p, P);
   struct radv_iface *ifa = NULL;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "interfaces"))
+      return;
+
+    WALK_LIST(ifa, p->iface_list)
+    {
+      if (iff && !patmatch(iff, ifa->iface->name))
+	continue;
+
+      byte tbuf[TM_DATETIME_BUFFER_SIZE] = { 0 };
+      tm_format_time(tbuf, (this_cli->tf ?: &config->tf_proto), ifa->last);
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "interface", ifa->iface->name);
+      cli_json_uint(c, "lifetime", ifa->router_lifetime);
+      cli_json_string(c, "last_ra", tbuf);
+      cli_json_uint(c, "ra_timer_remaining_us", tm_remains(ifa->timer));
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
+
   if (p->p.proto_state != PS_UP)
   {
     cli_msg(-1028, "%s: is not up", p->p.name);

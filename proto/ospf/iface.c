@@ -1399,6 +1399,72 @@ ospf_iface_info(struct ospf_iface *ifa)
       ((ifa->type == OSPF_IT_BCAST) || (ifa->type == OSPF_IT_PTP)))
     more = " (real)";
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte buf[NET_MAX_TEXT_LENGTH + 16];
+
+    cli_json_object(c, NULL);
+    cli_json_string(c, "interface", ifa->ifname);
+    if (ifa->type == OSPF_IT_VLINK)
+    {
+      cli_json_string(c, "type", "vlink");
+      bsprintf(buf, "%R", ifa->vid);
+      cli_json_string(c, "peer_id", buf);
+      bsprintf(buf, "%I", ifa->vip);
+      cli_json_string(c, "peer_ip", buf);
+      bsprintf(buf, "%R", ifa->voa->areaid);
+      cli_json_string(c, "transit_area", buf);
+      cli_json_uint(c, "transit_area_id", ifa->voa->areaid);
+    }
+    else
+    {
+      if (ospf_is_v3(ifa->oa->po))
+	cli_json_uint(c, "instance_id", ifa->instance_id);
+      else if (ifa->addr->flags & IA_PEER)
+      {
+	bsprintf(buf, "%I", ifa->addr->opposite);
+	cli_json_string(c, "peer_ip", buf);
+      }
+      else
+      {
+	bsprintf(buf, "%N", &ifa->addr->prefix);
+	cli_json_string(c, "prefix", buf);
+      }
+      cli_json_string(c, "type", ospf_it[ifa->type]);
+      if (*more)
+	cli_json_string(c, "type_detail", more + 1);
+      bsprintf(buf, "%R", ifa->oa->areaid);
+      cli_json_string(c, "area", buf);
+      cli_json_uint(c, "area_id", ifa->oa->areaid);
+    }
+    cli_json_string(c, "state", ospf_is_names[ifa->state]);
+    cli_json_bool(c, "stub", !!ifa->stub);
+    cli_json_uint(c, "priority", ifa->priority);
+    cli_json_uint(c, "cost", ifa->cost);
+    if (ifa->oa->po->ecmp)
+      cli_json_uint(c, "ecmp_weight", ((uint) ifa->ecmp_weight) + 1);
+    cli_json_uint(c, "hello_timer", ifa->helloint);
+    if (ifa->type == OSPF_IT_NBMA)
+      cli_json_uint(c, "poll_timer", ifa->pollint);
+    cli_json_uint(c, "wait_timer", ifa->waitint);
+    cli_json_uint(c, "dead_timer", ifa->deadint);
+    cli_json_uint(c, "retransmit_timer", ifa->rxmtint);
+    if ((ifa->type == OSPF_IT_BCAST) || (ifa->type == OSPF_IT_NBMA))
+    {
+      bsprintf(buf, "%R", ifa->drid);
+      cli_json_string(c, "dr_id", buf);
+      bsprintf(buf, "%I", ifa->drip);
+      cli_json_string(c, "dr_ip", buf);
+      bsprintf(buf, "%R", ifa->bdrid);
+      cli_json_string(c, "bdr_id", buf);
+      bsprintf(buf, "%I", ifa->bdrip);
+      cli_json_string(c, "bdr_ip", buf);
+    }
+    cli_json_close(c);
+    return;
+  }
+
   if (ifa->type == OSPF_IT_VLINK)
   {
     cli_msg(-1015, "Virtual link %s to %R", ifa->ifname, ifa->vid);

@@ -21,6 +21,16 @@
 static void
 rt_show_table(struct cli *c, struct rt_show_data *d)
 {
+  if (c->json)
+  {
+    cli_json_object(c, NULL);
+    cli_json_string(c, "name", d->tab->table->name);
+    if (d->stats != 2)
+      cli_json_array(c, "routes");
+    d->last_table = d->tab;
+    return;
+  }
+
   /* No table blocks in 'show route count' */
   if (d->stats == 2)
     return;
@@ -38,7 +48,77 @@ rt_show_get_kernel(struct rt_show_data *d)
 }
 
 static void
-rt_show_rte(struct cli *c, byte *ia, rte *e, struct rt_show_data *d, int primary)
+rt_json_table_end(cli *c, struct rt_show_data *d)
+{
+  if (d->last_table != d->tab)
+    return;
+  if (d->stats != 2)
+    cli_json_close(c); /* routes */
+  if (d->stats)
+  {
+    cli_json_object(c, "stats");
+    cli_json_uint(c, "shown", d->show_counter - d->show_counter_last);
+    cli_json_uint(c, "routes", d->rt_counter - d->rt_counter_last);
+    cli_json_uint(c, "networks", d->net_counter - d->net_counter_last);
+    cli_json_close(c);
+  }
+  cli_json_close(c); /* table */
+}
+
+static void
+rt_json_route(cli *c, const char *prefix, int label, rte *e, int primary,
+              int sync_error, const char *tm, const char *info, int verbose)
+{
+  rta *a = e->attrs;
+  cli_json_object(c, NULL);
+  cli_json_string(c, "prefix", prefix);
+  cli_json_string(c, "protocol", e->src->proto->name);
+  cli_json_string(c, "dest", rta_dest_name(a->dest));
+  cli_json_uint(c, "preference", a->pref);
+  cli_json_bool(c, "primary", primary);
+  cli_json_string(c, "lastmod", tm);
+  cli_json_string(c, "info", info + strspn(info, " "));
+  if (primary && sync_error)
+    cli_json_bool(c, "sync_error", 1);
+  if (ipa_nonzero(a->from))
+    cli_json_fmt(c, "from", "%I", a->from);
+  if (label >= 0)
+    cli_json_uint(c, "mpls_label", label);
+
+  cli_json_array(c, "nexthops");
+  if (a->dest == RTD_UNICAST)
+    for (struct nexthop *nh = &a->nh; nh; nh = nh->next)
+    {
+      cli_json_object(c, NULL);
+      if (nh->iface)
+        cli_json_string(c, "interface", nh->iface->name);
+      if (ipa_nonzero(nh->gw))
+        cli_json_fmt(c, "gateway", "%I", nh->gw);
+      if (nh->labels)
+      {
+        cli_json_array(c, "mpls_labels");
+        for (uint i = 0; i < nh->labels; i++)
+          cli_json_uint(c, NULL, nh->label[i]);
+        cli_json_close(c);
+      }
+      if (nh->flags & RNF_ONLINK)
+        cli_json_bool(c, "onlink", 1);
+      if (a->nh.next)
+        cli_json_uint(c, "weight", nh->weight + 1);
+      cli_json_close(c);
+    }
+  cli_json_close(c);
+  if (verbose)
+  {
+    cli_json_object(c, "attributes");
+    rta_show(c, a);
+    cli_json_close(c);
+  }
+  cli_json_close(c);
+}
+
+static void
+rt_show_rte(struct cli *c, byte *ia, int label, rte *e, struct rt_show_data *d, int primary)
 {
   byte from[IPA_MAX_TEXT_LENGTH+8];
   byte tm[TM_DATETIME_BUFFER_SIZE], info[256];
@@ -48,10 +128,6 @@ rt_show_rte(struct cli *c, byte *ia, rte *e, struct rt_show_data *d, int primary
   struct nexthop *nh;
 
   tm_format_time(tm, (c->tf ?: &config->tf_route), e->lastmod);
-  if (ipa_nonzero(a->from) && !ipa_equal(a->from, a->nh.gw))
-    bsprintf(from, " from %I", a->from);
-  else
-    from[0] = 0;
 
   /* Need to normalize the extended attributes */
   if (d->verbose && !rta_is_cached(a) && a->eattrs)
@@ -65,6 +141,17 @@ rt_show_rte(struct cli *c, byte *ia, rte *e, struct rt_show_data *d, int primary
 
   if (d->last_table != d->tab)
     rt_show_table(c, d);
+
+  if (c->json)
+  {
+    rt_json_route(c, ia, label, e, primary, sync_error, tm, info, d->verbose);
+    return;
+  }
+
+  if (ipa_nonzero(a->from) && !ipa_equal(a->from, a->nh.gw))
+    bsprintf(from, " from %I", a->from);
+  else
+    from[0] = 0;
 
   cli_printf(c, -1007, "%-20s %s [%s %s%s]%s%s", ia, rta_dest_name(a->dest),
 	     e->src->proto->name, tm, from, primary ? (sync_error ? " !" : " *") : "", info);
@@ -190,7 +277,12 @@ rt_show_net(struct cli *c, net *n, struct rt_show_data *d)
       {
 	int label = (int) ea_get_int(e->attrs->eattrs, EA_MPLS_LABEL, (uint) -1);
 
-	if (first_show || (last_label != label))
+	if (c->json)
+	{
+	  if (first_show)
+	    net_format(n->n.addr, ia, sizeof(ia));
+	}
+	else if (first_show || (last_label != label))
 	{
 	  if (label < 0)
 	    net_format(n->n.addr, ia, sizeof(ia));
@@ -200,7 +292,7 @@ rt_show_net(struct cli *c, net *n, struct rt_show_data *d)
 	else
 	  ia[0] = 0;
 
-	rt_show_rte(c, ia, e, d, (e->net->routes == ee));
+	rt_show_rte(c, ia, label, e, d, (e->net->routes == ee));
 	first_show = 0;
 	last_label = label;
       }
@@ -283,7 +375,7 @@ rt_show_cont(struct cli *c)
     d->rt_counter_last   = d->rt_counter;
     d->net_counter_last  = d->net_counter;
 
-    if (d->tables_defined_by & RSD_TDB_SET)
+    if (c->json || (d->tables_defined_by & RSD_TDB_SET))
       rt_show_table(c, d);
   }
 
@@ -326,7 +418,9 @@ rt_show_cont(struct cli *c)
     FIB_ITERATE_END;
   }
 
-  if (d->stats)
+  if (c->json)
+    rt_json_table_end(c, d);
+  else if (d->stats)
   {
     if (d->last_table != d->tab)
       rt_show_table(c, d);
@@ -343,7 +437,21 @@ rt_show_cont(struct cli *c)
   if (NODE_VALID(d->tab))
     return;
 
-  if (d->stats && (d->table_counter > 1))
+  if (c->json)
+  {
+    cli_json_close(c); /* tables */
+    if (d->stats)
+    {
+      cli_json_object(c, "totals");
+      cli_json_uint(c, "shown", d->show_counter);
+      cli_json_uint(c, "routes", d->rt_counter);
+      cli_json_uint(c, "networks", d->net_counter);
+      cli_json_uint(c, "tables", d->table_counter);
+      cli_json_close(c);
+    }
+    cli_printf(c, (d->stats && d->table_counter > 1) ? 14 : 0, "");
+  }
+  else if (d->stats && (d->table_counter > 1))
   {
     if (d->last_table) cli_printf(c, -1007, "");
     cli_printf(c, 14, "Total: %d of %d routes for %d networks in %d tables",
@@ -463,6 +571,8 @@ rt_show(struct rt_show_data *d)
     cf_error("Incompatible show route options");
 
   rt_show_prepare_tables(d);
+  if (this_cli->json)
+    cli_json_array(this_cli, "tables");
 
   if (!d->addr || (d->addr_mode == RSD_ADDR_IN))
   {
@@ -488,7 +598,18 @@ rt_show(struct rt_show_data *d)
 	n = net_find(tab->table, d->addr);
 
       if (n)
-	rt_show_net(this_cli, n, d);
+      {
+        if (this_cli->json)
+        {
+          d->show_counter_last = d->show_counter;
+          d->rt_counter_last = d->rt_counter;
+          d->net_counter_last = d->net_counter;
+          rt_show_table(this_cli, d);
+        }
+        rt_show_net(this_cli, n, d);
+        if (this_cli->json)
+          rt_json_table_end(this_cli, d);
+      }
     }
 
     if (d->rt_counter)

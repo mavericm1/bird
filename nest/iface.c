@@ -831,6 +831,29 @@ iface_patts_equal(list *a, list *b, int (*comp)(struct iface_patt *, struct ifac
  */
 
 static void
+if_show_addr_json(cli *c, struct ifa *a)
+{
+  byte buf[IPA_MAX_TEXT_LENGTH + 16];
+
+  cli_json_object(c, NULL);
+  bsprintf(buf, "%I/%d", a->ip, a->prefix.pxlen);
+  cli_json_string(c, "address", buf);
+  bsprintf(buf, "%I", a->ip);
+  cli_json_string(c, "ip", buf);
+  cli_json_uint(c, "prefix_length", a->prefix.pxlen);
+  cli_json_string(c, "family", (a->prefix.type == NET_IP4) ? "ipv4" : "ipv6");
+  cli_json_bool(c, "primary", !!(a->flags & IA_PRIMARY));
+  cli_json_bool(c, "secondary", !!(a->flags & IA_SECONDARY));
+  if (ipa_nonzero(a->opposite))
+  {
+    bsprintf(buf, "%I", a->opposite);
+    cli_json_string(c, "opposite", buf);
+  }
+  cli_json_string(c, "scope", ip_scope_text(a->scope));
+  cli_json_close(c);
+}
+
+static void
 if_show_addr(struct ifa *a)
 {
   byte *flg, opp[IPA_MAX_TEXT_LENGTH + 16];
@@ -852,6 +875,48 @@ if_show(void)
   struct iface *i;
   struct ifa *a;
   char *type;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_array(c, "interfaces");
+    WALK_LIST(i, iface_list)
+    {
+      if (i->flags & IF_SHUTDOWN)
+	continue;
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "name", i->name);
+      cli_json_string(c, "state", (i->flags & IF_UP) ? "up" : "down");
+      cli_json_uint(c, "index", i->index);
+      if (i->master)
+	cli_json_string(c, "master", i->master->name);
+      else if (i->master_index)
+	cli_json_uint(c, "master_index", i->master_index);
+      cli_json_string(c, "type", (i->flags & IF_MULTIACCESS) ? "MultiAccess" : "PtP");
+      cli_json_bool(c, "broadcast", !!(i->flags & IF_BROADCAST));
+      cli_json_bool(c, "multicast", !!(i->flags & IF_MULTICAST));
+      cli_json_bool(c, "admin_up", !!(i->flags & IF_ADMIN_UP));
+      cli_json_bool(c, "link_up", !!(i->flags & IF_LINK_UP));
+      cli_json_bool(c, "loopback", !!(i->flags & IF_LOOPBACK));
+      cli_json_bool(c, "ignored", !!(i->flags & IF_IGNORE));
+      cli_json_uint(c, "mtu", i->mtu);
+
+      cli_json_array(c, "addresses");
+      WALK_LIST(a, i->addrs)
+	if (a->prefix.type == NET_IP4)
+	  if_show_addr_json(c, a);
+      WALK_LIST(a, i->addrs)
+	if (a->prefix.type == NET_IP6)
+	  if_show_addr_json(c, a);
+      cli_json_close(c);
+
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_msg(0, "");
+    return;
+  }
 
   WALK_LIST(i, iface_list)
     {
@@ -894,6 +959,37 @@ void
 if_show_summary(void)
 {
   struct iface *i;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_array(c, "interfaces");
+    WALK_LIST(i, iface_list)
+    {
+      byte buf[IPA_MAX_TEXT_LENGTH + 17];
+
+      if (i->flags & IF_SHUTDOWN)
+	continue;
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "name", i->name);
+      cli_json_string(c, "state", (i->flags & IF_UP) ? "up" : "down");
+      if (i->addr4)
+      {
+	bsprintf(buf, "%I/%d", i->addr4->ip, i->addr4->prefix.pxlen);
+	cli_json_string(c, "ipv4", buf);
+      }
+      if (i->addr6)
+      {
+	bsprintf(buf, "%I/%d", i->addr6->ip, i->addr6->prefix.pxlen);
+	cli_json_string(c, "ipv6", buf);
+      }
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_msg(0, "");
+    return;
+  }
 
   cli_msg(-2005, "%-10s %-6s %-18s %s", "Interface", "State", "IPv4 address", "IPv6 address");
   WALK_LIST(i, iface_list)

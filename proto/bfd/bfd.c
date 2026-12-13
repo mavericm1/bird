@@ -1207,6 +1207,67 @@ bfd_show_session(struct bfd_session *s, int details)
   byte tbuf[TM_DATETIME_BUFFER_SIZE];
   tm_format_time(tbuf, (this_cli->tf ?: &config->tf_proto), s->last_state_change);
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    byte ipbuf[IPA_MAX_TEXT_LENGTH + 1];
+
+    cli_json_object(c, NULL);
+    bsprintf(ipbuf, "%I", s->addr);
+    cli_json_string(c, "address", ipbuf);
+    if (s->ifa->iface)
+      cli_json_string(c, "interface", s->ifa->iface->name);
+    else
+      cli_json_null(c, "interface");
+    cli_json_string(c, "state", bfd_state_names[loc_state]);
+    cli_json_string(c, "since", tbuf);
+    cli_json_uint(c, "interval_us", tx_int);
+    cli_json_uint(c, "timeout_us", timeout);
+
+    if (details)
+    {
+      cli_json_string(c, "session_type", s->ifa->iface ? "Direct" : "Multihop");
+      cli_json_string(c, "remote_state", bfd_state_names[rem_state]);
+      cli_json_string(c, "local_diagnostic", bfd_diag_name(loc_diag, dbuf));
+      cli_json_string(c, "remote_diagnostic", bfd_diag_name(rem_diag, dbuf));
+      cli_json_uint(c, "local_discriminator", loc_id);
+      cli_json_uint(c, "remote_discriminator", rem_id);
+
+      if (tm_active(s->tx_timer))
+	cli_json_uint(c, "transmit_timer_remaining_us", tm_remains(s->tx_timer));
+      if (tm_active(s->hold_timer))
+	cli_json_uint(c, "detect_timer_remaining_us", tm_remains(s->hold_timer));
+
+      cli_json_object(c, "local_parameters");
+      cli_json_uint(c, "min_tx_interval_us", s->des_min_tx_int);
+      cli_json_uint(c, "min_rx_interval_us", s->req_min_rx_int);
+      cli_json_bool(c, "demand_mode", !!s->demand_mode);
+      cli_json_uint(c, "multiplier", s->detect_mult);
+      cli_json_close(c);
+
+      cli_json_object(c, "remote_parameters");
+      cli_json_uint(c, "min_tx_interval_us", s->rem_min_tx_int);
+      cli_json_uint(c, "min_rx_interval_us", s->rem_min_rx_int);
+      cli_json_bool(c, "demand_mode", !!s->rem_demand_mode);
+      cli_json_uint(c, "multiplier", s->rem_detect_mult);
+      cli_json_close(c);
+
+      if (auth_type)
+      {
+	cli_json_object(c, "authentication");
+	cli_json_string(c, "type", bfd_auth_name(auth_type));
+	if (s->rx_csn_known)
+	  cli_json_uint(c, "rx_csn", s->rx_csn);
+	if (auth_type > BFD_AUTH_SIMPLE)
+	  cli_json_uint(c, "tx_csn", s->tx_csn);
+	cli_json_close(c);
+      }
+    }
+
+    cli_json_close(c);
+    return;
+  }
+
   if (!details)
   {
     cli_msg(-1020, "%-25I %-10s %-10s %-12s  %7t  %7t",
@@ -1262,6 +1323,34 @@ void
 bfd_show_sessions(struct proto *P, struct bfd_show_sessions_cmd *args)
 {
   struct bfd_proto *p = (struct bfd_proto *) P;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "sessions"))
+      return;
+
+    HASH_WALK(p->session_hash_id, next_id, s)
+    {
+      if (args->address.type && !ipa_in_netX(s->addr, &args->address))
+	continue;
+
+      if (args->iface && (s->ifa->iface != args->iface))
+	continue;
+
+      if (ipa_is_ip4(s->addr) ? args->ipv6 : args->ipv4)
+	continue;
+
+      if (s->ifa->iface ? args->multihop : args->direct)
+	continue;
+
+      bfd_show_session(s, args->verbose);
+    }
+    HASH_WALK_END;
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {

@@ -1360,6 +1360,107 @@ does not support command line editing and history and has minimal dependencies.
 This is useful for running BIRD in resource constrained environments, where
 Readline library (required for regular BIRD client) is not available.
 
+<sect>Structured (JSON) output
+<label id="remote-control-json">
+
+<p>Any CLI command can be given a <tt/| json/ pipe suffix (the alias
+<tt/| display json/ is accepted too) to request machine-readable output
+instead of the usual human-readable text, e.g.:
+
+<code>
+bird&gt; show route | json
+bird&gt; show protocols all | json
+bird&gt; show status | display json
+</code>
+
+<p>The suffix must be the last thing on the command line (trailing blanks
+are allowed) and must be a real pipe; <tt/||/ is not treated as a suffix.
+The command is then parsed and executed without the suffix, and the reply
+is a single JSON document instead of text lines.
+
+<p><bf/Wire format./ The document is sent over the usual coded CLI line
+framing, split into chunks so that no reply line exceeds the normal
+maximum line length. All chunks but the last are sent as continuation
+lines with the special reply code 1100 (see <file>doc/reply_codes</file>),
+i.e. lines starting with <cf/1100-/ followed by a raw piece of the JSON
+text. The reply is finished by the ordinary final line, whose four-digit
+code is the original final reply code of the command (0, 13, 14, 8001,
+9001, ...); its payload is the last piece of the document. To obtain the
+document, concatenate the payloads of all lines (the bytes after the
+five-character <cf/NNNN-/ or <cf/NNNN / prefix, without the trailing
+newline) verbatim; chunks may end at any byte, including inside a string
+or a multi-byte UTF-8 character, so the pieces must not be parsed or
+re-encoded separately. A one-shot <tt/birdc "... | json"/ suppresses the
+greeting line, so its stdout is exactly the document; the process exit
+code is still 1 for error replies (code 8000 and above) and 0 otherwise.
+
+<p><bf/Document structure./ The root is a JSON object with the key
+<cf/"command"/ (the executed command, without the suffix), followed by
+command-specific content and finally <cf/"code"/ holding the original
+final reply code as an integer. If the original final line carried a
+text, it is attached as <cf/"message"/ for success codes or
+<cf/"error"/ for error codes (8xxx/9xxx). Asynchronous log messages that
+would have interrupted a text reply are deferred until the document is
+complete and then echoed normally.
+
+<p>The <cf/show route/ command emits typed objects: a
+<cf/"tables"/ array with one object per table, each with
+<cf/"name"/ and a <cf/"routes"/ array (omitted for <cf/count/), where
+each route has <cf/"prefix"/, <cf/"protocol"/, <cf/"dest"/,
+<cf/"preference"/, <cf/"primary"/, <cf/"lastmod"/, <cf/"info"/ and a
+<cf/"nexthops"/ array; optional route keys are <cf/"sync_error"/,
+<cf/"from"/ and <cf/"mpls_label"/, and each nexthop may carry
+<cf/"interface"/, <cf/"gateway"/, <cf/"mpls_labels"/ (array of integers),
+<cf/"onlink"/ and <cf/"weight"/. With <cf/all/, routes also get an
+<cf/"attributes"/ object mapping <cf/"Type"/ and attribute names to
+string values, e.g. <cf/"BGP.as_path": "65001 65001"/; set-valued
+attributes such as <cf/"BGP.community"/ are space-separated lists which
+are streamed in full, however long. With <cf/stats/ or <cf/count/, each
+table gets a <cf/"stats"/ object and the document a
+<cf/"totals"/ object, both with <cf/"shown"/, <cf/"routes"/ and
+<cf/"networks"/ counters (<cf/"totals"/ also <cf/"tables"/).
+
+<p>The <cf/show status/ command emits a <cf/"status"/ object with
+<cf/"version"/, <cf/"router_id"/, <cf/"hostname"/, <cf/"server_time"/,
+<cf/"last_reboot"/, <cf/"last_reconfiguration"/ and <cf/"state"/ keys,
+plus a <cf/"graceful_restart"/ object while a graceful restart is in
+progress.
+
+<p>The <cf/show memory/ command emits a <cf/"memory"/ object with byte
+counts (<cf/"effective"/ and <cf/"overhead"/) for each pool plus a
+<cf/"pages"/ object. The <cf/show symbols/ command emits a <cf/"symbols"/
+array of <cf>{"name":...,"type":...}</cf> objects. The
+<cf/show interfaces/ and <cf/show interfaces summary/ commands emit an
+<cf/"interfaces"/ array with interface state, flags, MTU and addresses.
+The <cf/show protocols/ and <cf/show protocols all/ commands emit a
+<cf/"protocols"/ array; with <cf/all/, each entry also carries its
+<cf/"channels"/ (including route and change statistics) and
+protocol-specific details (<cf/"bgp"/, <cf/"rpki"/, <cf/"bmp"/). The
+<cf/show static/, <cf/show bfd sessions/, <cf/show radv interfaces/,
+<cf/show rip interfaces/, <cf/show rip neighbors/, <cf/show babel/
+(<cf/interfaces/, <cf/neighbors/, <cf/entries/, <cf/routes/) and
+<cf/show ospf/ (<cf/show ospf/, <cf/neighbors/, <cf/interface/,
+<cf/state/, <cf/topology/, <cf/lsadb/) commands emit typed JSON objects,
+and <cf/show mpls ranges/ emits a <cf/"domains"/ array of MPLS label ranges.
+All other commands keep their text output, wrapped into a <cf/"lines"/ array of objects with
+<cf/"code"/ and <cf/"text"/ keys, one per original reply line (the numeric
+codes are listed in <file>doc/reply_codes</file>).
+
+<p>Example:
+
+<code>
+$ birdc "show route for 10.0.0.0/24 all stats | json"
+{"command":"show route for 10.0.0.0/24 all stats","tables":[{"name":"master4","routes":[{"prefix":"10.0.0.0/24","protocol":"fixture","dest":"blackhole","preference":200,"primary":true,"lastmod":"21:59:06.501","info":"(200)","nexthops":[],"attributes":{"Type":"static univ","BGP.as_path":"65001","BGP.community":"(65001,1) (0,0) (65535,65535)","BGP.large_community":"(65001, 1, 2)"}}],"stats":{"shown":1,"routes":1,"networks":1}}],"code":0}
+</code>
+
+<p>Note that attribute and nexthop values are strings, not typed
+structures; bytes which are not valid UTF-8 are escaped as
+<cf/\u00xx/; and a few hook-formatted attribute values may be truncated
+as they are in text mode. The test suite <file>test/cli-json.py</file> exercises
+the wire framing, the typed output, error codes and exit codes; run it as
+<tt>python3 test/cli-json.py build-dir</tt> after building, where
+build-dir is the directory with the compiled <tt/bird/ and <tt/birdc/.
+
 <sect>Configuration
 <label id="remote-control-configuration">
 

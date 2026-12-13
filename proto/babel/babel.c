@@ -2232,6 +2232,41 @@ babel_show_interfaces(struct proto *P, const char *iff)
   struct babel_iface *ifa = NULL;
   struct babel_neighbor *nbr = NULL;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "interfaces"))
+      return;
+
+    WALK_LIST(ifa, p->interfaces)
+    {
+      if (iff && !patmatch(iff, ifa->iface->name))
+	continue;
+
+      int nbrs = 0;
+      WALK_LIST(nbr, ifa->neigh_list)
+	nbrs++;
+
+      btime timer = MIN(ifa->next_regular, ifa->next_hello) - current_time();
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "interface", ifa->iface->name);
+      cli_json_string(c, "state", ifa->up ? "Up" : "Down");
+      cli_json_string(c, "auth",
+		      (ifa->cf->auth_type == BABEL_AUTH_MAC ?
+		       (ifa->cf->auth_permissive ? "Perm" : "Yes") : "No"));
+      cli_json_uint(c, "rx_cost", ifa->cf->rxcost);
+      cli_json_uint(c, "neighbors", nbrs);
+      cli_json_uint(c, "timer_us", MAX(timer, 0));
+      cli_json_fmt(c, "next_hop_ip4", "%I", ifa->next_hop_ip4);
+      cli_json_fmt(c, "next_hop_ip6", "%I", ifa->next_hop_ip6);
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
+
   if (p->p.proto_state != PS_UP)
   {
     cli_msg(-1023, "%s: is not up", p->p.name);
@@ -2269,6 +2304,43 @@ babel_show_neighbors(struct proto *P, const char *iff)
   struct babel_iface *ifa = NULL;
   struct babel_neighbor *n = NULL;
   struct babel_route *r = NULL;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "neighbors"))
+      return;
+
+    WALK_LIST(ifa, p->interfaces)
+    {
+      if (iff && !patmatch(iff, ifa->iface->name))
+	continue;
+
+      WALK_LIST(n, ifa->neigh_list)
+      {
+	int rts = 0;
+	WALK_LIST(r, n->routes)
+	  rts++;
+
+	uint hellos = u32_popcount(n->hello_map);
+	btime timer = (n->hello_expiry ?: n->init_expiry) - current_time();
+
+	cli_json_object(c, NULL);
+	cli_json_fmt(c, "address", "%I", n->addr);
+	cli_json_string(c, "interface", ifa->iface->name);
+	cli_json_uint(c, "metric", n->cost);
+	cli_json_uint(c, "routes", rts);
+	cli_json_uint(c, "hellos", hellos);
+	cli_json_uint(c, "expires_us", MAX(timer, 0));
+	cli_json_bool(c, "auth", !!n->auth_passed);
+	cli_json_uint(c, "rtt_us", n->srtt);
+	cli_json_close(c);
+      }
+    }
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {
@@ -2318,6 +2390,40 @@ babel_show_entries_(struct babel_proto *p, struct fib *rtable)
     WALK_LIST(n, e->sources)
       srcs++;
 
+    if (this_cli->json)
+    {
+      cli *c = this_cli;
+      byte pbuf[NET_MAX_TEXT_LENGTH + 1], rbuf[32];
+      net_format(e->n.addr, pbuf, sizeof(pbuf));
+
+      cli_json_object(c, NULL);
+      cli_json_string(c, "prefix", pbuf);
+      if (e->valid)
+      {
+	bsprintf(rbuf, "%lR", e->router_id);
+	cli_json_string(c, "router_id", rbuf);
+	cli_json_uint(c, "metric", e->metric);
+	cli_json_uint(c, "seqno", e->seqno);
+      }
+      else if (r = e->selected)
+      {
+	bsprintf(rbuf, "%lR", r->router_id);
+	cli_json_string(c, "router_id", rbuf);
+	cli_json_uint(c, "metric", r->metric);
+	cli_json_uint(c, "seqno", r->seqno);
+      }
+      else
+      {
+	cli_json_null(c, "router_id");
+	cli_json_null(c, "metric");
+	cli_json_null(c, "seqno");
+      }
+      cli_json_uint(c, "routes", rts);
+      cli_json_uint(c, "sources", srcs);
+      cli_json_close(c);
+      continue;
+    }
+
     if (e->valid)
       cli_msg(-1025, "%-*N %-23lR %6u %5u %7u %7u", width,
 	      e->n.addr, e->router_id, e->metric, e->seqno, rts, srcs);
@@ -2336,6 +2442,19 @@ babel_show_entries(struct proto *P)
 {
   struct babel_proto *p = (void *) P;
   int width = babel_sadr_enabled(p) ? -54 : -24;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "entries"))
+      return;
+
+    babel_show_entries_(p, &p->ip4_rtable);
+    babel_show_entries_(p, &p->ip6_rtable);
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {
@@ -2361,8 +2480,29 @@ babel_show_routes_(struct babel_proto *p, struct fib *rtable)
     struct babel_route *r;
     WALK_LIST(r, e->routes)
     {
-      char c = (r == e->selected) ? '*' : (r->feasible ? '+' : ' ');
       btime time = r->expires ? r->expires - current_time() : 0;
+
+      if (this_cli->json)
+      {
+	cli *c = this_cli;
+	byte pbuf[NET_MAX_TEXT_LENGTH + 1], ipbuf[IPA_MAX_TEXT_LENGTH + 1];
+	net_format(e->n.addr, pbuf, sizeof(pbuf));
+	bsprintf(ipbuf, "%I", r->next_hop);
+
+	cli_json_object(c, NULL);
+	cli_json_string(c, "prefix", pbuf);
+	cli_json_string(c, "nexthop", ipbuf);
+	cli_json_string(c, "interface", r->neigh->ifa->ifname);
+	cli_json_uint(c, "metric", r->metric);
+	cli_json_bool(c, "selected", r == e->selected);
+	cli_json_bool(c, "feasible", !!r->feasible);
+	cli_json_uint(c, "seqno", r->seqno);
+	cli_json_uint(c, "expires_us", MAX(time, 0));
+	cli_json_close(c);
+	continue;
+      }
+
+      char c = (r == e->selected) ? '*' : (r->feasible ? '+' : ' ');
       cli_msg(-1025, "%-*N %-25I %-10s %5u %c %5u %7t", width,
 	      e->n.addr, r->next_hop, r->neigh->ifa->ifname,
 	      r->metric, c, r->seqno, MAX(time, 0));
@@ -2376,6 +2516,19 @@ babel_show_routes(struct proto *P)
 {
   struct babel_proto *p = (void *) P;
   int width = babel_sadr_enabled(p) ? -54 : -24;
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cli_json_proto_begin(&p->p, "routes"))
+      return;
+
+    babel_show_routes_(p, &p->ip4_rtable);
+    babel_show_routes_(p, &p->ip6_rtable);
+    cli_json_close(c);
+    cli_json_close(c);
+    return;
+  }
 
   if (p->p.proto_state != PS_UP)
   {

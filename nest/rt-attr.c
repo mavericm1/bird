@@ -915,40 +915,47 @@ opaque_format(const struct adata *ad, byte *buf, uint size)
   return;
 }
 
-static inline void
-ea_show_int_set(struct cli *c, const struct adata *ad, int way, byte *pos, byte *buf, byte *end)
+/* Set formatters return the next item offset. Keep a single JSON string
+ * open across chunks instead of repeating keys or buffering the set. */
+static void
+ea_show_set(cli *c, const eattr *e, byte *buf, byte *pos, byte *end)
 {
-  int i = int_set_format(ad, way, 0, pos, end - pos);
-  cli_printf(c, -1012, "\t%s", buf);
-  while (i)
-    {
-      i = int_set_format(ad, way, i, buf, end - buf - 1);
-      cli_printf(c, -1012, "\t\t%s", buf);
-    }
-}
+  if (c->json)
+  {
+    pos[-2] = 0;
+    cli_json_string_start(c, buf);
+    pos = buf;
+  }
 
-static inline void
-ea_show_ec_set(struct cli *c, const struct adata *ad, byte *pos, byte *buf, byte *end)
-{
-  int i = ec_set_format(ad, 0, pos, end - pos);
-  cli_printf(c, -1012, "\t%s", buf);
-  while (i)
+  int off = 0;
+  do
+  {
+    int more = off;
+    uint size = end - pos - !!more;
+    switch (e->type & EAF_TYPE_MASK)
     {
-      i = ec_set_format(ad, i, buf, end - buf - 1);
-      cli_printf(c, -1012, "\t\t%s", buf);
+    case EAF_TYPE_INT_SET:
+      off = int_set_format(e->u.ptr, ISF_COMMUNITY_LIST, off, pos, size);
+      break;
+    case EAF_TYPE_EC_SET:
+      off = ec_set_format(e->u.ptr, off, pos, size);
+      break;
+    default:
+      off = lc_set_format(e->u.ptr, off, pos, size);
     }
-}
+    if (c->json)
+    {
+      if (more)
+        cli_json_string_part(c, " ");
+      cli_json_string_part(c, buf);
+    }
+    else
+      cli_printf(c, -1012, more ? "\t\t%s" : "\t%s", buf);
+    pos = buf;
+  } while (off);
 
-static inline void
-ea_show_lc_set(struct cli *c, const struct adata *ad, byte *pos, byte *buf, byte *end)
-{
-  int i = lc_set_format(ad, 0, pos, end - pos);
-  cli_printf(c, -1012, "\t%s", buf);
-  while (i)
-    {
-      i = lc_set_format(ad, i, buf, end - buf - 1);
-      cli_printf(c, -1012, "\t\t%s", buf);
-    }
+  if (c->json)
+    cli_json_string_end(c);
 }
 
 /**
@@ -1028,13 +1035,9 @@ ea_show(struct cli *c, const eattr *e)
 	  bsprintf(pos, "%08x", e->u.data);
 	  break;
 	case EAF_TYPE_INT_SET:
-	  ea_show_int_set(c, ad, ISF_COMMUNITY_LIST, pos, buf, end);
-	  return;
 	case EAF_TYPE_EC_SET:
-	  ea_show_ec_set(c, ad, pos, buf, end);
-	  return;
 	case EAF_TYPE_LC_SET:
-	  ea_show_lc_set(c, ad, pos, buf, end);
+	  ea_show_set(c, e, buf, pos, end);
 	  return;
 	case EAF_TYPE_STRING:
 	  bsnprintf(pos, end - pos, "%s", (const char *) ad->data);
@@ -1044,7 +1047,17 @@ ea_show(struct cli *c, const eattr *e)
 	}
     }
 
-  if (status != GA_HIDDEN)
+  if (status == GA_HIDDEN)
+    return;
+  if (c->json)
+  {
+    /* GA_FULL hooks supply both parts in one buffer. */
+    char *sep = status == GA_FULL ? strstr(buf, ": ") : (char *) pos - 2;
+    if (sep)
+      *sep = 0;
+    cli_json_string(c, buf, sep ? sep + 2 : "");
+  }
+  else
     cli_printf(c, -1012, "\t%s", buf);
 }
 
@@ -1387,7 +1400,14 @@ rta_dump_all(struct dump_request *dreq)
 void
 rta_show(struct cli *c, rta *a)
 {
-  cli_printf(c, -1008, "\tType: %s %s", rta_src_names[a->source], ip_scope_text(a->scope));
+  if (c->json)
+  {
+    byte type[80];
+    bsprintf(type, "%s %s", rta_src_names[a->source], ip_scope_text(a->scope));
+    cli_json_string(c, "Type", type);
+  }
+  else
+    cli_printf(c, -1008, "\tType: %s %s", rta_src_names[a->source], ip_scope_text(a->scope));
 
   for(ea_list *eal = a->eattrs; eal; eal=eal->next)
     for(int i=0; i<eal->count; i++)

@@ -851,11 +851,83 @@ static_show_rt(struct static_route *r)
   }
 }
 
+static void
+static_show_rt_json(cli *c, struct static_route *r)
+{
+  byte buf[NET_MAX_TEXT_LENGTH + 16];
+
+  cli_json_object(c, NULL);
+  bsprintf(buf, "%N", r->net);
+  cli_json_string(c, "prefix", buf);
+
+  switch (r->dest)
+  {
+  case RTD_UNICAST:
+  {
+    struct static_route *r2;
+    cli_json_string(c, "dest", "unicast");
+    cli_json_array(c, "nexthops");
+    for (r2 = r; r2; r2 = r2->mp_next)
+    {
+      cli_json_object(c, NULL);
+      if (r2->iface)
+	cli_json_string(c, "interface", r2->iface->name);
+      if (!ipa_zero(r2->via))
+      {
+	bsprintf(buf, "%I", r2->via);
+	cli_json_string(c, "gateway", buf);
+      }
+      if (r2->onlink)
+	cli_json_bool(c, "onlink", 1);
+      if (r2->bfd_req)
+	cli_json_bool(c, "bfd", 1);
+      cli_json_bool(c, "active", !!r2->active);
+      if (r->mp_next)
+	cli_json_uint(c, "weight", r2->weight + 1);
+      cli_json_close(c);
+    }
+    cli_json_close(c);
+    break;
+  }
+
+  case RTD_NONE:
+  case RTD_BLACKHOLE:
+  case RTD_UNREACHABLE:
+  case RTD_PROHIBIT:
+    cli_json_string(c, "dest", rta_dest_names[r->dest]);
+    break;
+
+  case RTDX_RECURSIVE:
+    cli_json_string(c, "dest", "recursive");
+    bsprintf(buf, "%I", r->via);
+    cli_json_string(c, "via", buf);
+    break;
+  }
+
+  cli_json_close(c);
+}
+
 void
 static_show(struct proto *P)
 {
   struct static_config *c = (void *) P->cf;
   struct static_route *r;
+
+  if (this_cli->json)
+  {
+    cli *cli = this_cli;
+    if (cli_json_depth(cli) == 1)
+      cli_json_array(cli, "protocols");
+
+    cli_json_object(cli, NULL);
+    cli_json_string(cli, "protocol", P->name);
+    cli_json_array(cli, "routes");
+    WALK_LIST(r, c->routes)
+      static_show_rt_json(cli, r);
+    cli_json_close(cli);
+    cli_json_close(cli);
+    return;
+  }
 
   WALK_LIST(r, c->routes)
     static_show_rt(r);

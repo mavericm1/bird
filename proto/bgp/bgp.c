@@ -3596,9 +3596,147 @@ bgp_show_capabilities(struct bgp_proto *p UNUSED, struct bgp_caps *caps)
 }
 
 static void
+bgp_show_proto_info_json(struct bgp_proto *p)
+{
+  struct proto *P = &p->p;
+  cli *c = this_cli;
+
+  cli_json_object(c, "bgp");
+  cli_json_string(c, "state", bgp_state_dsc(p));
+
+  if (bgp_is_dynamic(p) && p->cf->remote_range)
+    cli_json_fmt(c, "neighbor_range", "%N", p->cf->remote_range);
+  else
+    cli_json_fmt(c, "neighbor_address", "%I%J", p->remote_ip, p->cf->iface);
+  if (p->cf->onlink)
+    cli_json_bool(c, "onlink", 1);
+
+  if ((p->conn == &p->outgoing_conn) && (p->cf->remote_port != BGP_PORT))
+    cli_json_uint(c, "neighbor_port", p->cf->remote_port);
+
+  cli_json_uint(c, "neighbor_as", p->remote_as);
+  cli_json_uint(c, "local_as", p->cf->local_as);
+
+  if (p->gr_active_num)
+    cli_json_bool(c, "neighbor_gr_active", 1);
+
+  if (P->proto_state == PS_START)
+  {
+    struct bgp_conn *oc = &p->outgoing_conn;
+
+    if ((p->start_state < BSS_CONNECT) && tm_active(p->startup_timer))
+    {
+      cli_json_object(c, "error_wait");
+      cli_json_uint(c, "remaining_us", tm_remains(p->startup_timer));
+      cli_json_uint(c, "limit_s", p->startup_delay);
+      cli_json_close(c);
+    }
+
+    if ((oc->state == BS_ACTIVE) && tm_active(oc->connect_timer))
+    {
+      cli_json_object(c, "connect_delay");
+      cli_json_uint(c, "remaining_us", tm_remains(oc->connect_timer));
+      cli_json_uint(c, "limit_s", p->cf->connect_delay_time);
+      cli_json_close(c);
+    }
+
+    if (p->gr_active_num && tm_active(p->gr_timer))
+      cli_json_uint(c, "restart_timer_remaining_us", tm_remains(p->gr_timer));
+  }
+  else if (P->proto_state == PS_UP)
+  {
+    cli_json_fmt(c, "neighbor_id", "%R", p->remote_id);
+
+    cli_json_string(c, "session_type", p->is_internal ? "internal" : "external");
+    cli_json_bool(c, "multihop", !!p->cf->multihop);
+    cli_json_bool(c, "route_reflector", !!p->rr_client);
+    cli_json_bool(c, "route_server", !!p->rs_client);
+    cli_json_bool(c, "as4_session", !!p->as4_session);
+
+    cli_json_fmt(c, "source_address", "%I", p->local_ip);
+
+    cli_json_object(c, "hold_timer");
+    cli_json_uint(c, "remaining_us", tm_remains(p->conn->hold_timer));
+    cli_json_uint(c, "limit_s", p->conn->hold_time);
+    cli_json_close(c);
+
+    cli_json_object(c, "keepalive_timer");
+    cli_json_uint(c, "remaining_us", tm_remains(p->conn->keepalive_timer));
+    cli_json_uint(c, "limit_s", p->conn->keepalive_time);
+    cli_json_close(c);
+
+    cli_json_object(c, "send_hold_timer");
+    cli_json_uint(c, "remaining_us", tm_remains(p->conn->send_hold_timer));
+    cli_json_uint(c, "limit_s", p->conn->send_hold_time);
+    cli_json_close(c);
+
+    if (!EMPTY_LIST(p->ao.keys))
+    {
+      struct ao_info info;
+      sk_get_ao_info(p->conn->sk, &info);
+
+      cli_json_object(c, "tcp_ao");
+      cli_json_int(c, "current_key", info.current_key);
+      cli_json_int(c, "rnext_key", info.rnext_key);
+      cli_json_uint(c, "good_packets", info.pkt_good);
+      cli_json_uint(c, "bad_packets", info.pkt_bad);
+      cli_json_close(c);
+    }
+  }
+
+  if ((p->last_error_class != BE_NONE) && (p->last_error_class != BE_MAN_DOWN))
+    cli_json_fmt(c, "last_error", "%s%s", bgp_err_classes[p->last_error_class], bgp_last_errmsg(p));
+
+  cli_json_close(c); /* bgp */
+
+  cli_json_array(c, "channels");
+  struct bgp_channel *bc;
+  WALK_LIST(bc, p->p.channels)
+  {
+    cli_json_object(c, NULL);
+    channel_show_info_json_fields(&bc->c);
+
+    if (bc->c.channel == &channel_bgp)
+    {
+      if (p->gr_active_num)
+	cli_json_string(c, "neighbor_gr", bgp_gr_states[bc->gr_active]);
+
+      if (bc->stale_timer && tm_active(bc->stale_timer))
+	cli_json_uint(c, "ll_stale_timer_remaining_us", tm_remains(bc->stale_timer));
+
+      if (bc->c.channel_state == CS_UP)
+      {
+	cli_json_fmt(c, "bgp_next_hop", "%I", bc->next_hop_addr);
+	if (!ipa_zero(bc->link_addr))
+	  cli_json_fmt(c, "bgp_link_local_next_hop", "%I", bc->link_addr);
+      }
+
+      if (!p->p.reconfiguring || (bc->c.channel_state != CS_DOWN))
+      {
+	if (bc->igp_table_ip4)
+	  cli_json_string(c, "igp_table_ip4", bc->igp_table_ip4->name);
+	if (bc->igp_table_ip6)
+	  cli_json_string(c, "igp_table_ip6", bc->igp_table_ip6->name);
+	if (bc->base_table)
+	  cli_json_string(c, "base_table", bc->base_table->name);
+      }
+    }
+
+    cli_json_close(c);
+  }
+  cli_json_close(c); /* channels */
+}
+
+static void
 bgp_show_proto_info(struct proto *P)
 {
   struct bgp_proto *p = (struct bgp_proto *) P;
+
+  if (this_cli->json)
+  {
+    bgp_show_proto_info_json(p);
+    return;
+  }
 
   cli_msg(-1006, "  BGP state:          %s", bgp_state_dsc(p));
 

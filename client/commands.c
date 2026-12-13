@@ -323,8 +323,10 @@ cmd_expand(char *cmd)
 	  c++;
 	  continue;
 	}
+      if (*c == '|')	/* '|' starts the output pipe suffix (e.g. '| json') */
+	break;
       b = c;
-      while (*c && !isspace_(*c))
+      while (*c && !isspace_(*c) && (*c != '|'))
 	c++;
       m = cmd_find_abbrev(n, b, c-b, &ambig);
       if (!m)

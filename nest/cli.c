@@ -67,6 +67,7 @@
 #include "nest/cli.h"
 #include "conf/conf.h"
 #include "lib/string.h"
+#include "nest/cli-json.h"
 
 pool *cli_pool;
 
@@ -98,6 +99,287 @@ cli_alloc_out(cli *c, int size)
   return o->wpos - size;
 }
 
+/* Keep only one fragment and the nesting stack across CLI continuations.
+ * Every fragment has an explicit code, even when it repeats. */
+struct cli_json {
+  char data[CLI_MSG_SIZE];
+  uint used, depth;
+  char close[16];
+  int comma, lines;
+};
+
+static void
+json_flush(cli *c, int code)
+{
+  struct cli_json *j = c->json;
+  byte *p = cli_alloc_out(c, j->used + 6);
+  bsprintf(p, "%04d%c", code < 0 ? -code : code, code < 0 ? '-' : ' ');
+  memcpy(p + 5, j->data, j->used);
+  p[5 + j->used] = '\n';
+  j->used = 0;
+}
+
+static void
+json_put(cli *c, const char *s, uint n)
+{
+  struct cli_json *j = c->json;
+  while (n)
+  {
+    uint count = MIN(n, sizeof(j->data) - j->used);
+    memcpy(j->data + j->used, s, count);
+    j->used += count;
+    s += count;
+    n -= count;
+    if (j->used == sizeof(j->data))
+      json_flush(c, -CLI_JSON_FRAGMENT);
+  }
+}
+
+void
+cli_json_string_part(cli *c, const char *value)
+{
+  const unsigned char *p = (const unsigned char *) value;
+  while (*p)
+  {
+    const unsigned char *start = p;
+    while ((*p >= 32) && (*p < 128) && (*p != '"') && (*p != '\\'))
+      p++;
+    if (p > start)
+      json_put(c, (const char *) start, p - start);
+    if (!*p)
+      break;
+
+    /* Preserve valid UTF-8; escape arbitrary bytes in names and log text. */
+    uint n = (*p >= 0xc2 && *p <= 0xdf) ? 2 :
+      (*p >= 0xe0 && *p <= 0xef) ? 3 : (*p >= 0xf0 && *p <= 0xf4) ? 4 : 0;
+    for (uint i = 1; i < n; i++)
+      if ((p[i] & 0xc0) != 0x80)
+        n = 0;
+    if (n && !((*p == 0xe0 && p[1] < 0xa0) || (*p == 0xed && p[1] >= 0xa0) ||
+               (*p == 0xf0 && p[1] < 0x90) || (*p == 0xf4 && p[1] >= 0x90)))
+    {
+      json_put(c, (const char *) p, n);
+      p += n;
+    }
+    else
+    {
+      const char *esc = NULL;
+      switch (*p)
+      {
+      case '"':  esc = "\\\""; break;
+      case '\\': esc = "\\\\"; break;
+      case '\b': esc = "\\b";  break;
+      case '\f': esc = "\\f";  break;
+      case '\n': esc = "\\n";  break;
+      case '\r': esc = "\\r";  break;
+      case '\t': esc = "\\t";  break;
+      }
+      if (esc)
+      {
+        json_put(c, esc, 2);
+        p++;
+      }
+      else
+      {
+        char uesc[7];
+        bsprintf(uesc, "\\u%04x", *p++);
+        json_put(c, uesc, 6);
+      }
+    }
+  }
+}
+
+static void
+json_key(cli *c, const char *key)
+{
+  struct cli_json *j = c->json;
+  ASSERT(!j->depth || (!!key == (j->close[j->depth-1] == '}')));
+  if (j->comma)
+    json_put(c, ",", 1);
+  if (key)
+  {
+    json_put(c, "\"", 1);
+    cli_json_string_part(c, key);
+    json_put(c, "\":", 2);
+  }
+  j->comma = 1;
+}
+
+static void
+json_open(cli *c, const char *key, char open, char close)
+{
+  struct cli_json *j = c->json;
+  ASSERT(j->depth < ARRAY_SIZE(j->close));
+  json_key(c, key);
+  json_put(c, &open, 1);
+  j->close[j->depth++] = close;
+  j->comma = 0;
+}
+
+void cli_json_object(cli *c, const char *key) { json_open(c, key, '{', '}'); }
+void cli_json_array(cli *c, const char *key) { json_open(c, key, '[', ']'); }
+
+void
+cli_json_close(cli *c)
+{
+  struct cli_json *j = c->json;
+  ASSERT(j->depth);
+  json_put(c, &j->close[--j->depth], 1);
+  j->comma = 1;
+}
+
+void
+cli_json_string_start(cli *c, const char *key)
+{
+  json_key(c, key);
+  json_put(c, "\"", 1);
+}
+
+void cli_json_string_end(cli *c) { json_put(c, "\"", 1); }
+
+void
+cli_json_string(cli *c, const char *key, const char *value)
+{
+  cli_json_string_start(c, key);
+  cli_json_string_part(c, value ?: "");
+  cli_json_string_end(c);
+}
+
+void
+cli_json_fmt(cli *c, const char *key, const char *fmt, ...)
+{
+  byte buf[CLI_MSG_SIZE];
+  va_list args;
+
+  va_start(args, fmt);
+  if (bvsnprintf(buf, sizeof(buf), fmt, args) < 0)
+    bsnprintf(buf, sizeof(buf), "%s", "<overflow>");
+  va_end(args);
+
+  cli_json_string(c, key, buf);
+}
+
+void
+cli_json_uint(cli *c, const char *key, u64 value)
+{
+  char buf[24], *p = buf + sizeof(buf);
+
+  json_key(c, key);
+  do
+  {
+    *--p = '0' + (value % 10);
+    value /= 10;
+  } while (value);
+  json_put(c, p, (buf + sizeof(buf)) - p);
+}
+
+void
+cli_json_int(cli *c, const char *key, s64 value)
+{
+  char buf[24], *p = buf + sizeof(buf);
+  u64 mag = (value < 0) ? (u64) -(value + 1) + 1 : (u64) value;
+
+  json_key(c, key);
+  do
+  {
+    *--p = '0' + (mag % 10);
+    mag /= 10;
+  } while (mag);
+  if (value < 0)
+    *--p = '-';
+  json_put(c, p, (buf + sizeof(buf)) - p);
+}
+
+void
+cli_json_bool(cli *c, const char *key, int value)
+{
+  json_key(c, key);
+  json_put(c, value ? "true" : "false", value ? 4 : 5);
+}
+
+void
+cli_json_null(cli *c, const char *key)
+{
+  json_key(c, key);
+  json_put(c, "null", 4);
+}
+
+int
+cli_json_depth(cli *c)
+{
+  return c->json ? (int) c->json->depth : 0;
+}
+
+static void
+cli_json_reply(cli *c, int code, const char *text)
+{
+  struct cli_json *j = c->json;
+  if (code < 0)
+  {
+    if (!j->lines)
+    {
+      cli_json_array(c, "lines");
+      j->lines = 1;
+    }
+    cli_json_object(c, NULL);
+    cli_json_uint(c, "code", -code);
+    cli_json_string(c, "text", text);
+    cli_json_close(c);
+    return;
+  }
+
+  /* Also finish a partial table on interruption or reconfiguration. */
+  while (j->depth > 1)
+    cli_json_close(c);
+  cli_json_uint(c, "code", code);
+  if (*text)
+    cli_json_string(c, code >= 8000 ? "error" : "message", text);
+  if (j->used)
+    json_flush(c, -CLI_JSON_FRAGMENT);
+  cli_json_close(c);
+  json_flush(c, code);
+  c->last_reply = 0;
+  c->json = NULL;
+}
+
+/* Store a message into the async ring buffer; cli_event() delivers it
+ * to the client later, once no JSON document is in progress. */
+static void
+cli_ring_store(cli *c, const byte *msg, unsigned len)
+{
+  unsigned free, i, l;
+
+  if (!c->ring_buf)
+    return;
+  if (c->ring_read <= c->ring_write)
+    free = (c->ring_end - c->ring_buf) - (c->ring_write - c->ring_read + 1);
+  else
+    free = c->ring_read - c->ring_write - 1;
+  if (len > free)
+    {
+      c->ring_overflow++;
+      return;
+    }
+  if (c->ring_read == c->ring_write)
+    ev_schedule(c->event);
+  l = len;
+  while (l)
+    {
+      if (c->ring_read <= c->ring_write)
+	i = c->ring_end - c->ring_write;
+      else
+	i = c->ring_read - c->ring_write;
+      if (i > l)
+	i = l;
+      memcpy(c->ring_write, msg, i);
+      msg += i;
+      l -= i;
+      c->ring_write += i;
+      if (c->ring_write == c->ring_end)
+	c->ring_write = c->ring_buf;
+    }
+}
+
 /**
  * cli_printf - send reply to a CLI connection
  * @c: CLI connection
@@ -123,6 +405,24 @@ cli_vprintf(cli *c, int code, const char *msg, va_list args)
   int cd = code;
   int errcode;
   int size, cnt;
+
+  if (c->json)
+  {
+    if (bvsnprintf(buf, sizeof(buf), msg, args) < 0)
+    {
+      bsnprintf(buf, sizeof(buf), "%s", "<line overflow>");
+      code = code < 0 ? -8000 : 8000;
+    }
+    if (code == CLI_ASYNC_CODE)
+    {
+      /* Defer the notification until the document is complete,
+       * so that it cannot pollute the JSON stream. */
+      cli_ring_store(c, buf, strlen((char *) buf) + 1);
+      return;
+    }
+    cli_json_reply(c, code, buf);
+    return;
+  }
 
   if (cd < 0)
     {
@@ -267,9 +567,19 @@ cli_command(struct cli *c)
   cli_rh_trick_flag = 0;
   this_cli = c;
   lp_flush(c->parser_pool);
+  c->json = NULL;		/* Previous command must have closed its document */
+  const char *suffix = cli_json_suffix(c->rx_buf);
+  if (suffix)
+  {
+    cli_rh_len = suffix - (const char *) c->rx_buf;
+    c->rx_buf[cli_rh_len] = 0;
+    c->json = lp_allocz(c->parser_pool, sizeof(struct cli_json));
+    cli_json_object(c, NULL);
+    cli_json_string(c, "command", c->rx_buf);
+  }
   res = cli_parse(&f);
   if (!res)
-    cli_printf(c, 9001, f.err_msg);
+    cli_printf(c, 9001, "%s", f.err_msg);
 
   config_free(&f);
 }
@@ -280,7 +590,8 @@ cli_event(void *data)
   cli *c = data;
   int err;
 
-  while (c->ring_read != c->ring_write &&
+  /* Defer log echo until the document is complete. */
+  while (!c->json && c->ring_read != c->ring_write &&
       c->async_msg_size < CLI_MAX_ASYNC_QUEUE)
     cli_copy_message(c);
 

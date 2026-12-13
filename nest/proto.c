@@ -1674,6 +1674,16 @@ graceful_restart_show_status(void)
   if (graceful_restart_state != GRS_ACTIVE)
     return;
 
+  if (this_cli->json)
+  {
+    cli_json_object(this_cli, "graceful_restart");
+    cli_json_uint(this_cli, "waiting_channels", graceful_restart_locks);
+    cli_json_uint(this_cli, "remaining_us", tm_remains(gr_wait_timer));
+    cli_json_uint(this_cli, "wait_seconds", config->gr_wait);
+    cli_json_close(this_cli);
+    return;
+  }
+
   cli_msg(-24, "Graceful restart recovery in progress");
   cli_msg(-24, "  Waiting for %d channels to recover", graceful_restart_locks);
   cli_msg(-24, "  Wait timer is %t/%u", tm_remains(gr_wait_timer), config->gr_wait);
@@ -2102,6 +2112,51 @@ proto_state_name(struct proto *p)
 }
 
 static void
+channel_show_stats_json(cli *c, struct channel *ch)
+{
+  struct proto_stats *s = &ch->stats;
+
+  cli_json_object(c, "routes");
+  cli_json_uint(c, "imported", s->imp_routes);
+  if (ch->in_keep_filtered)
+    cli_json_uint(c, "filtered", s->filt_routes);
+  cli_json_uint(c, "exported", s->exp_routes);
+  cli_json_uint(c, "preferred", s->pref_routes);
+  cli_json_close(c);
+
+  cli_json_object(c, "route_change_stats");
+
+  cli_json_object(c, "import_updates");
+  cli_json_uint(c, "received", s->imp_updates_received);
+  cli_json_uint(c, "rejected", s->imp_updates_invalid);
+  cli_json_uint(c, "filtered", s->imp_updates_filtered);
+  cli_json_uint(c, "ignored", s->imp_updates_ignored);
+  cli_json_uint(c, "accepted", s->imp_updates_accepted);
+  cli_json_close(c);
+
+  cli_json_object(c, "import_withdraws");
+  cli_json_uint(c, "received", s->imp_withdraws_received);
+  cli_json_uint(c, "rejected", s->imp_withdraws_invalid);
+  cli_json_uint(c, "ignored", s->imp_withdraws_ignored);
+  cli_json_uint(c, "accepted", s->imp_withdraws_accepted);
+  cli_json_close(c);
+
+  cli_json_object(c, "export_updates");
+  cli_json_uint(c, "received", s->exp_updates_received);
+  cli_json_uint(c, "rejected", s->exp_updates_rejected);
+  cli_json_uint(c, "filtered", s->exp_updates_filtered);
+  cli_json_uint(c, "accepted", s->exp_updates_accepted);
+  cli_json_close(c);
+
+  cli_json_object(c, "export_withdraws");
+  cli_json_uint(c, "received", s->exp_withdraws_received);
+  cli_json_uint(c, "accepted", s->exp_withdraws_accepted);
+  cli_json_close(c);
+
+  cli_json_close(c);
+}
+
+static void
 channel_show_stats(struct channel *c)
 {
   struct proto_stats *s = &c->stats;
@@ -2134,13 +2189,60 @@ channel_show_limit(struct channel_limit *l, const char *dsc)
   if (!l->action)
     return;
 
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    cli_json_object(c, dsc);
+    cli_json_uint(c, "limit", l->limit);
+    cli_json_bool(c, "hit", !!l->state);
+    cli_json_string(c, "action", channel_limit_name(l));
+    cli_json_close(c);
+    return;
+  }
+
   cli_msg(-1006, "    %-16s%d%s", dsc, l->limit, l->state ? " [HIT]" : "");
   cli_msg(-1006, "      Action:       %s", channel_limit_name(l));
 }
 
 void
+channel_show_info_json_fields(struct channel *ch)
+{
+  cli *c = this_cli;
+
+  cli_json_string(c, "name", ch->name);
+  cli_json_string(c, "state", c_states[ch->channel_state]);
+  cli_json_string(c, "table", ch->table->name);
+  cli_json_uint(c, "preference", ch->preference);
+  cli_json_string(c, "input_filter", filter_name(ch->in_filter));
+  cli_json_string(c, "output_filter", filter_name(ch->out_filter));
+
+  if (graceful_restart_state == GRS_ACTIVE)
+  {
+    cli_json_object(c, "gr_recovery");
+    cli_json_bool(c, "pending", !!ch->gr_lock);
+    cli_json_bool(c, "waiting", !!ch->gr_wait);
+    cli_json_close(c);
+  }
+
+  channel_show_limit(&ch->rx_limit, "receive_limit");
+  channel_show_limit(&ch->in_limit, "import_limit");
+  channel_show_limit(&ch->out_limit, "export_limit");
+
+  if (ch->channel_state != CS_DOWN)
+    channel_show_stats_json(c, ch);
+}
+
+void
 channel_show_info(struct channel *c)
 {
+  if (this_cli->json)
+  {
+    cli_json_object(this_cli, NULL);
+    channel_show_info_json_fields(c);
+    cli_json_close(this_cli);
+    return;
+  }
+
   cli_msg(-1006, "  Channel %s", c->name);
   cli_msg(-1006, "    State:          %s", c_states[c->channel_state]);
   cli_msg(-1006, "    Table:          %s", c->table->name);
@@ -2171,20 +2273,97 @@ channel_cmd_debug(struct channel *c, uint mask)
   cli_msg(0, "");
 }
 
+int
+cli_json_proto_begin(struct proto *p, const char *items_key)
+{
+  cli *c = this_cli;
+
+  if (cli_json_depth(c) == 1)
+    cli_json_array(c, "protocols");
+
+  cli_json_object(c, NULL);
+  cli_json_string(c, "protocol", p->name);
+  if (p->proto_state != PS_UP)
+  {
+    cli_json_string(c, "state", "down");
+    cli_json_close(c);
+    return 0;
+  }
+
+  cli_json_string(c, "state", "up");
+  if (items_key)
+    cli_json_array(c, items_key);
+  return 1;
+}
+
 void
 proto_cmd_show(struct proto *p, uintptr_t verbose, int cnt)
 {
   byte buf[256], tbuf[TM_DATETIME_BUFFER_SIZE];
+
+  buf[0] = 0;
+  if (p->proto->get_status)
+    p->proto->get_status(p, buf);
+  tm_format_time(tbuf, (this_cli->tf ?: &config->tf_proto), p->last_state_change);
+
+  if (this_cli->json)
+  {
+    cli *c = this_cli;
+    if (!cnt)
+      cli_json_array(c, "protocols");
+
+    cli_json_object(c, NULL);
+    cli_json_string(c, "name", p->name);
+    cli_json_string(c, "protocol", p->proto->name);
+    if (p->main_channel)
+      cli_json_string(c, "table", p->main_channel->table->name);
+    else
+      cli_json_null(c, "table");
+    cli_json_string(c, "state", proto_state_name(p));
+    cli_json_string(c, "since", tbuf);
+    {
+      size_t ilen = strlen((char *) buf);
+      while (ilen && (buf[ilen - 1] == ' '))
+	buf[--ilen] = 0;
+    }
+    cli_json_string(c, "info", buf);
+
+    if (verbose)
+    {
+      if (p->cf->dsc)
+	cli_json_string(c, "description", p->cf->dsc);
+      if (p->message)
+	cli_json_string(c, "message", p->message);
+      if (p->cf->router_id)
+      {
+	byte rbuf[16];
+	bsprintf(rbuf, "%R", p->cf->router_id);
+	cli_json_string(c, "router_id", rbuf);
+      }
+      if (p->vrf_set)
+	cli_json_string(c, "vrf", p->vrf ? p->vrf->name : "default");
+
+      if (p->proto->show_proto_info)
+	p->proto->show_proto_info(p);
+      else
+      {
+	struct channel *ch;
+	cli_json_array(c, "channels");
+	WALK_LIST(ch, p->channels)
+	  channel_show_info(ch);
+	cli_json_close(c);
+      }
+    }
+
+    cli_json_close(c);
+    return;
+  }
 
   /* First protocol - show header */
   if (!cnt)
     cli_msg(-2002, "%-10s %-10s %-10s %-6s %-12s  %s",
 	    "Name", "Proto", "Table", "State", "Since", "Info");
 
-  buf[0] = 0;
-  if (p->proto->get_status)
-    p->proto->get_status(p, buf);
-  tm_format_time(tbuf, (this_cli->tf ?: &config->tf_proto), p->last_state_change);
   cli_msg(-1002, "%-10s %-10s %-10s %-6s %-12s  %s",
 	  p->name,
 	  p->proto->name,
