@@ -1396,10 +1396,10 @@ code is still 1 for error replies (code 8000 and above) and 0 otherwise.
 
 <p><bf/Document structure./ The root is a JSON object with the key
 <cf/"command"/ (the executed command, without the suffix), followed by
-command-specific content and finally <cf/"code"/ holding the original
-final reply code as an integer. If the original final line carried a
-text, it is attached as <cf/"message"/ for success codes or
-<cf/"error"/ for error codes (8xxx/9xxx). Asynchronous log messages that
+command-specific content and finally <cf/"ok"/ (<cf/true/ on success,
+<cf/false/ on error) and <cf/"message"/ holding a human-readable result
+or error string (defaulting to <cf/"OK"/ when the command has no extra
+final message). Asynchronous log messages that
 would have interrupted a text reply are deferred until the document is
 complete and then echoed normally.
 
@@ -1450,7 +1450,7 @@ codes are listed in <file>doc/reply_codes</file>).
 
 <code>
 $ birdc "show route for 10.0.0.0/24 all stats | json"
-{"command":"show route for 10.0.0.0/24 all stats","tables":[{"name":"master4","routes":[{"prefix":"10.0.0.0/24","protocol":"fixture","dest":"blackhole","preference":200,"primary":true,"lastmod":"21:59:06.501","info":"(200)","nexthops":[],"attributes":{"Type":"static univ","BGP.as_path":"65001","BGP.community":"(65001,1) (0,0) (65535,65535)","BGP.large_community":"(65001, 1, 2)"}}],"stats":{"shown":1,"routes":1,"networks":1}}],"code":0}
+{"command":"show route for 10.0.0.0/24 all stats","tables":[{"name":"master4","routes":[{"prefix":"10.0.0.0/24","protocol":"fixture","dest":"blackhole","preference":200,"primary":true,"lastmod":"21:59:06.501","info":"(200)","nexthops":[],"attributes":{"Type":"static univ","BGP.as_path":"65001","BGP.community":"(65001,1) (0,0) (65535,65535)","BGP.large_community":"(65001, 1, 2)"}}],"stats":{"shown":1,"routes":1,"networks":1}}],"ok":true,"message":"OK"}
 </code>
 
 <p>Note that attribute and nexthop values are strings, not typed
